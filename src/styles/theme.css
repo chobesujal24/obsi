@@ -1,0 +1,180 @@
+/*
+ * ϑbsidian — default theme (Minimalist).
+ *
+ * A restrained, near-monochrome theme with light and dark variants. Every
+ * token the UI reads is defined here; user and AI themes are layered on top
+ * of this file, so they only need to override what they change.
+ *
+ * Full token reference: THEMES.md (repo root) and the `theme-studio` skill.
+ *
+ * Structure of any theme:
+ *   @import url("https://fonts.googleapis.com/...");   (optional, top-level)
+ *   :root { ...tokens for both modes / the light variant... }
+ *   @media (prefers-color-scheme: dark) { :root { ...dark overrides... } }
+ * Users can pin Light or Dark in Settings; the app then forces the matching
+ * @media block on or off.
+ */
+:root {
+	color-scheme: light;
+
+	/* ── Surfaces ─────────────────────────────────────────────────────── */
+	--bg: #fafafa;
+	--bg-2: #f2f2f3;
+	--bg-rgb: 250, 250, 250;
+	--panel: rgba(255, 255, 255, 0.78);
+	--panel-rgb: 255, 255, 255;
+	--panel-solid: #ffffff;
+	--sidebar-bg: rgba(246, 246, 247, 0.82);
+	--appbar-bg: rgba(250, 250, 250, 0.72);
+	--code-bg: #f4f4f5;
+	--input-bg: rgba(255, 255, 255, 0.92);
+	--ghost-hover-bg: rgba(0, 0, 0, 0.045);
+	--bubble-user: #efeff1;
+	--bubble-user-text: #17171a;
+
+	/* ── Background layers (painted behind the whole app) ─────────────── */
+	--bg-gradient: none;           /* ambient gradient over --bg */
+	--bg-image: none;              /* url("https://…") for a photo/illustration */
+	--bg-image-size: cover;
+	--bg-image-position: center;
+	--bg-image-repeat: no-repeat;
+	--bg-image-opacity: 1;
+	--bg-image-blur: 0px;
+	--bg-overlay: none;            /* tint over the image for legibility */
+
+	/* ── Strokes / borders ────────────────────────────────────────────── */
+	--stroke-rgb: 20, 20, 25;
+	--stroke: rgba(var(--stroke-rgb), 0.08);
+	--stroke-2: rgba(var(--stroke-rgb), 0.14);
+
+	/* ── Text ─────────────────────────────────────────────────────────── */
+	--text: #26262b;
+	--text-strong: #0a0a0c;
+	--text-em: #17171a;
+	--text-quote: #3a3a41;
+	--muted: #85858f;
+	--shine: #4b4b55;
+
+	/* ── Accents ──────────────────────────────────────────────────────── */
+	--accent: #1c1c22;
+	--accent-rgb: 28, 28, 34;
+	--accent-2: #5b5b66;
+	--accent-2-rgb: 91, 91, 102;
+	--accent-3: #9a9aa5;
+	--accent-3-rgb: 154, 154, 165;
+
+	/* ── Status ───────────────────────────────────────────────────────── */
+	--ok: #2f9e6e;
+	--ok-rgb: 47, 158, 110;
+	--warn: #c98a1b;
+	--err: #d1495b;
+	--err-rgb: 209, 73, 91;
+	--dot-idle: #c7c7cf;
+
+	/* ── Neutral tints ────────────────────────────────────────────────── */
+	--white-rgb: 255, 255, 255;
+	--black-rgb: 0, 0, 0;
+
+	/* ── Hero headline gradient (landing page) ────────────────────────── */
+	--hero-grad-1: #0a0a0c;
+	--hero-grad-2: #4b4b55;
+	--hero-grad-3: #858585;
+
+	/* ── Shape, depth & effects ───────────────────────────────────────── */
+	--radius: 14px;
+	--glow: 0 0 24px rgba(var(--accent-rgb), 0.08);
+	--shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 28px rgba(0, 0, 0, 0.06);
+	--blur: 18px;
+	/* Frosted glass behind content (off by default; for image backgrounds):
+	   your bubbles, the suggestion pills, and each piece of the assistant's text
+	   (reply paragraphs, notes, step rows and what they show when expanded). */
+	--bubble-user-blur: 0px;
+	--chip-bg: rgba(var(--panel-rgb), 0.5);
+	--chip-blur: 0px;
+	--text-surface: transparent;
+	--text-surface-blur: 0px;
+	--text-surface-pad: 8px 12px;
+	--text-surface-feather: 0px; /* soft edge: the frost fades out over this distance */
+	--text-surface-scope: pieces; /* or turn: one surface behind the whole reply */
+
+	/* ── Typography ───────────────────────────────────────────────────── */
+	--font: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--display: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--mono: 'JetBrains Mono', 'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace;
+	--font-size: 15px;
+
+	/* ── Code syntax highlighting (GitHub Light) ─────────────────────── */
+	--hljs-text: #24292e;
+	--hljs-comment: #6a737d;
+	--hljs-keyword: #d73a49;
+	--hljs-string: #032f62;
+	--hljs-number: #005cc5;
+	--hljs-function: #6f42c1;
+	--hljs-builtin: #e36209;
+	--hljs-attr: #005cc5;
+	--hljs-tag: #22863a;
+	--hljs-meta: #6a737d;
+}
+
+
+:root[data-mode="dark"] {
+		color-scheme: dark;
+
+		--bg: #0a0a0a;
+		--bg-2: #111111;
+		--bg-rgb: 10, 10, 10;
+		--panel: rgba(22, 22, 22, 0.72);
+		--panel-rgb: 22, 22, 22;
+		--panel-solid: #161616;
+		--sidebar-bg: rgba(13, 13, 13, 0.82);
+		--appbar-bg: rgba(10, 10, 10, 0.72);
+		--code-bg: #131313;
+		--input-bg: rgba(20, 20, 20, 0.9);
+		--ghost-hover-bg: rgba(255, 255, 255, 0.06);
+		--bubble-user: #ececec;
+		--bubble-user-text: #111111;
+
+		--stroke-rgb: 255, 255, 255;
+		--stroke: rgba(var(--stroke-rgb), 0.09);
+		--stroke-2: rgba(var(--stroke-rgb), 0.16);
+
+		--text: #e8e8e8;
+		--text-strong: #ffffff;
+		--text-em: #f2f2f2;
+		--text-quote: #c8c8c8;
+		--muted: #8e8e8e;
+		--shine: #b8b8b8;
+
+		--accent: #ededed;
+		--accent-rgb: 237, 237, 237;
+		--accent-2: #a3a3a3;
+		--accent-2-rgb: 163, 163, 163;
+		--accent-3: #6e6e6e;
+		--accent-3-rgb: 110, 110, 110;
+
+		--ok: #4fbf8f;
+		--ok-rgb: 79, 191, 143;
+		--warn: #dba53c;
+		--err: #e07385;
+		--err-rgb: 224, 115, 133;
+		--dot-idle: #3d3d3d;
+
+		--hero-grad-1: #ffffff;
+		--hero-grad-2: #b8b8b8;
+		--hero-grad-3: #858585;
+
+		--glow: 0 0 24px rgba(var(--accent-rgb), 0.08);
+		--shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 32px rgba(0, 0, 0, 0.35);
+
+		--hljs-text: #c9d1d9;
+		--hljs-comment: #8b949e;
+		--hljs-keyword: #ff7b72;
+		--hljs-string: #a5d6ff;
+		--hljs-number: #79c0ff;
+		--hljs-function: #d2a8ff;
+		--hljs-builtin: #ffa657;
+		--hljs-attr: #79c0ff;
+		--hljs-tag: #7ee787;
+		--hljs-meta: #8b949e;
+	}
+

@@ -1,0 +1,82 @@
+/* The real ϑbsidian stylesheets, taken from the live site (see src/styles):
+   theme.css  = /themes/default.css (dark block re-keyed to [data-mode=dark] so the mode pin works)
+   app.css    = global + chat + markdown + account styles
+   site.css   = marketing site styles
+   Tailwind utilities are intentionally not loaded: several real class names
+   (.collapse, .ring, .blur…) collide with Tailwind utilities. */
+@import "./styles/theme.css";
+@import "./styles/app.css";
+@import "./styles/site.css";
+
+#root { display: contents; }
+
+/* Ensure the WebGL universe container fills the viewport cleanly behind .svt-content */
+.svt-universe { z-index: 0; pointer-events: none; position: fixed; inset: 0; background: #000103; }
+.svt-universe canvas { width: 100%; height: 100%; display: block; }
+
+/* clone-only bits (no equivalent in the original) */
+.clone-note { font: 500 12px var(--font); color: var(--muted); }
+.clone-note a { color: inherit; }
+.clone-toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 200; background: #fff; color: #000; padding: 12px 20px; border-radius: 999px; font: 500 14px "DM Sans", sans-serif; letter-spacing: -.02em; max-width: calc(100vw - 32px); text-align: center; box-shadow: 0 16px 48px #0006; }
+.st-keyrow { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px 12px; align-items: center; }
+.srcs { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 4px; }
+.srcs a { display: inline-flex; align-items: center; gap: 6px; max-width: 280px; padding: 4px 10px; border: 1px solid var(--stroke-2); border-radius: 999px; background: var(--panel-solid); color: var(--text); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.srcs a:hover { border-color: var(--accent-2); color: var(--text-strong); }
+.srcs svg { width: 12px; height: 12px; flex-shrink: 0; color: var(--muted); }
+@media (max-width: 640px) { .st-keyrow { grid-template-columns: 1fr; } }
+
+.md .table-wrap { overflow-x: auto; }
+.fp-text.table-view :is(td, th) { white-space: nowrap; }
+
+.mp-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; margin-top: 6px; box-shadow: 0 0 6px currentColor; }
+.mp-model { display: flex; gap: 10px; align-items: flex-start; }
+.mp-model .mp-m-main { flex: 1; min-width: 0; }
+.mp-meta { display: block; font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+.mp-section-divider { border-top: 1px solid var(--stroke); margin: 4px 0 0; }
+.mp-note { margin-top: 10px; padding: 8px 10px; border-radius: var(--radius-xs, 8px); background: rgba(var(--accent-2-rgb), .08); font-size: 12.5px; color: var(--muted); }
+.mp-note a { color: var(--text-strong); font-weight: 600; text-decoration: underline; }
+.mp-catalog-status { float: right; color: var(--muted); font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; }
+.mp-search { display: flex; align-items: center; gap: 7px; margin: 6px 8px 8px; padding: 7px 9px; border: 1px solid var(--stroke-2); border-radius: 8px; color: var(--muted); }
+.mp-search input { width: 100%; min-width: 0; border: 0; outline: 0; background: none; font-size: 12px; color: var(--text); }
+.mp-route { display: block; margin-top: 3px; font: 10px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.act-gateway { opacity: .85; }
+.blk.note { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); background: rgba(var(--accent-2-rgb), .07); border: 1px solid var(--stroke); border-radius: var(--radius-sm); padding: 7px 11px; }
+.blk.note svg { width: 13px; height: 13px; flex-shrink: 0; }
+.mg-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--stroke); border-radius: var(--radius-md); background: var(--panel-solid); margin-bottom: 10px; }
+.mg-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mg-head b { font-size: 14px; color: var(--text-strong); }
+.mg-head .mg-badge { font-size: 11px; border: 1px solid var(--stroke-2); border-radius: 999px; padding: 2px 8px; color: var(--muted); }
+.mg-head .mg-badge.ok { color: var(--ok); border-color: rgba(var(--ok-rgb), .45); }
+.mg-head .mg-badge.err { color: var(--err); border-color: rgba(var(--err-rgb), .45); }
+.mg-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.mg-row .st-input { flex: 1; min-width: 180px; }
+.mg-note { color: var(--muted); font-size: 12.5px; margin: 0; }
+.mg-chain { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
+.mg-chain .chain-item { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--stroke-2); border-radius: 999px; padding: 4px 9px; font-size: 12px; background: var(--bg-2); }
+.mg-chain .chain-item.off { opacity: .45; }
+.mg-chain .chain-item button { border: 0; background: none; color: var(--muted); padding: 0 2px; font-size: 12px; }
+.mg-chain .chain-item button:hover { color: var(--text-strong); }
+.mp-chain { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+.mp-chain span { font-size: 10px; border: 1px solid var(--stroke); border-radius: 999px; padding: 1px 6px; color: var(--muted); }
+.mp-chain span.on { color: var(--ok); border-color: rgba(var(--ok-rgb), .4); }
+
+/* ϑbsidian shard logo */
+.logo-mark { background: transparent !important; color: inherit; overflow: visible; }
+.logo-mark svg, .logo-mark > svg { width: 30px; height: 30px; display: block; }
+.sb-brand .logo-mark svg { width: 26px; height: 26px; }
+.bscnav-mark { filter: drop-shadow(0 2px 10px rgba(139, 139, 255, .3)); }
+.welcome-mark { background: transparent !important; border: 0 !important; box-shadow: none !important; }
+.welcome-mark .welcome-logo { display: grid; place-items: center; }
+.welcome-mark .welcome-logo svg { width: 62px; height: 62px; display: block; filter: drop-shadow(0 6px 24px rgba(139, 139, 255, .35)); }
+.ai-mark { overflow: visible; }
+.ai-mark .ai-logo { display: grid; place-items: center; }
+.ai-mark .ai-logo svg { width: 26px; height: 26px; display: block; }
+.ai-mark.live .ai-logo { animation: logoBreathe 2.6s ease-in-out infinite; }
+@keyframes logoBreathe { 50% { filter: drop-shadow(0 0 10px rgba(139,139,255,.55)); transform: scale(1.04); } }
+
+/* Text colour for accent-filled controls. The bundled theme never defined
+   --on-primary, so .btn-primary fell back to white even when the dark-mode
+   accent is near-white (unreadable "Save" buttons). */
+:root { --on-primary: #ffffff; }
+:root[data-mode="dark"] { --on-primary: #0a0a0c; }

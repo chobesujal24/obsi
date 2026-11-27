@@ -1,0 +1,111 @@
+{
+"documents": [
+"Make a 6-slide pitch deck for a neighbourhood coffee subscription",
+"Write a one-page project proposal as a Word document",
+"Build a monthly budget spreadsheet with formulas and a chart",
+"Create a printable PDF cheat sheet for Git commands",
+"Turn a recipe into a nicely formatted PDF card",
+"Make a slide deck explaining how the internet works"
+],
+"research": [
+"What's happening in AI this week? Summarise with sources",
+"Compare the latest flagship phones with sources",
+"Research the best beginner telescopes under $300",
+"What are the current mortgage rate trends? Cite sources",
+"Find the best free resources to learn Rust in 2026"
+],
+"data": [
+"Generate a sample sales dataset and chart the monthly trend",
+"Simulate 10,000 dice rolls and plot the distribution",
+"Analyse a CSV for me — I will upload it",
+"Chart global population growth since 1950"
+],
+"themes": [
+"Restyle this app with a cozy dark coffee-shop theme",
+"Give the app a clean light theme with a serif font",
+"Make me a neon cyberpunk theme with a background image"
+],
+"visual_creation": [
+"Draw an animated SVG of a rocket launching into space",
+"Create a logo concept for a coffee shop as an SVG",
+"Design an animated loading spinner in SVG",
+"Draw a diagram of the solar system with orbiting animation",
+"Make an SVG infographic comparing cats vs dogs",
+"Draw a pixel-art style character in SVG",
+"Create an animated day-to-night sky transition in SVG",
+"Design a retro synthwave poster as SVG art"
+],
+"diagrams_and_charts": [
+"Make a flowchart for how to decide what to eat for dinner",
+"Draw a mind map for planning a wedding",
+"Create a Gantt chart for a 4-week product launch",
+"Make a sequence diagram showing how HTTPS works",
+"Draw an org chart for a 20-person startup",
+"Create a state diagram for a traffic light system",
+"Make a decision tree for choosing a programming language",
+"Draw an ER diagram for a simple blog database"
+],
+"web_research": [
+"What are today's top tech headlines?",
+"Find the latest stats on global smartphone usage and chart them",
+"What's the current price of Bitcoin and how has it moved this week?",
+"Search for the newest AI model releases this month",
+"Find recent research on sleep and productivity",
+"What's the weather forecast for Tokyo this weekend?",
+"Look up the latest Formula 1 standings",
+"Find and summarize recent climate change data"
+],
+"coding_and_projects": [
+"Build me a ZIP with a starter Flask API project",
+"Create a downloadable ZIP for a simple React component library",
+"Write a Python script to organize files by extension and zip it up",
+"Build a working to-do list app in a single HTML preview",
+"Create a simple calculator app with live preview",
+"Debug this code snippet and explain the fix",
+"Build a Chrome extension starter template as a ZIP",
+"Create a simple REST API mock server in Node.js"
+],
+"interactive_demos": [
+"Build an interactive quiz game in HTML/JS",
+"Make a live countdown timer webpage",
+"Create a color palette generator tool",
+"Build a simple drawing canvas app",
+"Make an interactive budget calculator",
+"Create a live Markdown previewer",
+"Build a random name picker tool for team assignments"
+],
+"writing_and_creative": [
+"Write a short sci-fi story about a sentient spaceship",
+"Draft a persuasive cover letter for a marketing job",
+"Write a satirical product description for a useless gadget",
+"Create a set of trivia questions about ancient history",
+"Write a poem in the style of a Shakespearean sonnet",
+"Draft a business plan outline for a food truck",
+"Write dialogue for a video game NPC"
+],
+"analysis_and_reasoning": [
+"Compare the pros and cons of remote work vs office work",
+"Help me think through a tough career decision",
+"Explain a complex topic using a simple analogy",
+"Break down the tax implications of freelancing vs full-time work",
+"Give me a structured framework for evaluating job offers",
+"Analyze the strengths and weaknesses of this argument"
+],
+"fun_and_playful": [
+"Draw an animated pelican riding a bike",
+"Create a satirical landing page for a ridiculous SaaS idea",
+"Design a fake vintage travel poster for the Moon",
+"Make a meme-style infographic about Mondays",
+"Draw a silly mascot character for a startup",
+"Create an over-the-top dramatic villain monologue",
+"Turn a boring topic into an epic movie trailer script"
+],
+"learning_and_reference": [
+"Give me a cheat sheet for regex patterns",
+"Explain how neural networks work, step by step",
+"Create a study guide for basic economics concepts",
+"Summarize the key events of the French Revolution",
+"Explain blockchain like I'm five",
+"Break down how vaccines work in the body"
+]
+}
