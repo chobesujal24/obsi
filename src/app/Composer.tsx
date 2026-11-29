@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Attachment } from "../lib/ai";
 import { Icon, cx, fileIcon, fmtSize, money } from "./ui";
 import { ModelPicker } from "./ModelPicker";
@@ -7,14 +7,29 @@ import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?worker&url";
 /* ───────── context ring ───────── */
 export function CtxRing({ tokens, window: win, cost, measured, live }: { tokens: number; window: number; cost: number; measured: boolean; live?: boolean }) {
   const [open, setOpen] = useState(false);
+  const tipId = useId();
   const p = Math.min(1, tokens / win); const c = 2 * Math.PI * 7; const compactAt = Math.round(win * 0.8);
   return (
-    <span className="ctx-ring svelte-1ldacjb" role="group" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
-      <button type="button" className={cx("ctx-btn", { warm: p > 0.6, hot: p > 0.85, live })} aria-label={measured ? `Context ${Math.round(p * 100)}% full: ${tokens.toLocaleString()} of ${win.toLocaleString()} tokens. Chat cost ${money(cost)}.` : `Context size appears after the next reply. Chat cost ${money(cost)}.`} onClick={() => setOpen(!open)} onBlur={() => setOpen(false)}>
+    <span
+      className="ctx-ring svelte-1ldacjb"
+      role="group"
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onKeyDown={(e) => { if (e.key === "Escape" && open) { e.stopPropagation(); setOpen(false); } }}
+    >
+      <button
+        type="button"
+        className={cx("ctx-btn", { warm: p > 0.6, hot: p > 0.85, live })}
+        aria-label={measured ? `Context ${Math.round(p * 100)}% full: ${tokens.toLocaleString()} of ${win.toLocaleString()} tokens. Chat cost ${money(cost)}.` : `Context size appears after the next reply. Chat cost ${money(cost)}.`}
+        aria-expanded={open}
+        aria-describedby={open ? tipId : undefined}
+        onClick={() => setOpen(!open)}
+        onBlur={() => setOpen(false)}
+      >
         <svg viewBox="0 0 18 18" aria-hidden="true"><circle className="ctx-track" cx="9" cy="9" r="7" />{measured && <circle className="ctx-arc" cx="9" cy="9" r="7" strokeDasharray={`${Math.max(0.8, c * p)} ${c}`} transform="rotate(-90 9 9)" />}</svg>
       </button>
       {open && (
-        <div className="ctx-pop" role="tooltip">
+        <div id={tipId} className="ctx-pop" role="tooltip">
           <div className="ctx-row ctx-head"><span>Context</span> <b>{measured ? `${(p * 100).toFixed(p < 0.1 ? 1 : 0)}%` : "—"}</b></div>
           {measured ? (<>
             <div className="ctx-bar"><span style={{ width: `${Math.max(1, p * 100)}%` }} /></div>
@@ -43,13 +58,17 @@ async function extractPdf(buf: ArrayBuffer): Promise<string> {
   const pdfjs = await import("pdfjs-dist");
   pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
   const doc = await pdfjs.getDocument({ data: new Uint8Array(buf) }).promise;
-  const pages: string[] = [];
-  for (let n = 1; n <= Math.min(doc.numPages, 40); n++) {
-    const page = await doc.getPage(n);
-    const content = await page.getTextContent();
-    pages.push(`=== Page ${n} ===\n` + content.items.map((i) => ("str" in i ? i.str : "")).join(" ").replace(/\s+/g, " ").trim());
+  try {
+    const pages: string[] = [];
+    for (let n = 1; n <= Math.min(doc.numPages, 40); n++) {
+      const page = await doc.getPage(n);
+      const content = await page.getTextContent();
+      pages.push(`=== Page ${n} ===\n` + content.items.map((i) => ("str" in i ? i.str : "")).join(" ").replace(/\s+/g, " ").trim());
+    }
+    return pages.join("\n\n");
+  } finally {
+    await doc.destroy();
   }
-  return pages.join("\n\n");
 }
 async function extractOfficeXml(buf: ArrayBuffer, kind: "docx" | "pptx"): Promise<string> {
   const { default: JSZip } = await import("jszip");
@@ -132,14 +151,20 @@ export function Composer(p: {
           {atts.map((a, i) => (
             <div key={i} className={cx("tray-item", { image: a.type.startsWith("image/") })}>
               {a.type.startsWith("image/") ? <img src={a.data} alt={a.name} /> : <><span className="ti-icon"><Icon n={fileIcon(a.name)} /></span> <span className="ti-meta"><span className="ti-name">{a.name}</span> <span className="ti-size">{fmtSize(a.size)}</span></span></>}
-              <button className="ti-x" title="Remove" onClick={() => setAtts(atts.filter((_, j) => j !== i))}><Icon n="x" /></button>
+              <button type="button" className="ti-x" title={`Remove ${a.name}`} aria-label={`Remove ${a.name}`} onClick={() => setAtts(atts.filter((_, j) => j !== i))}><Icon n="x" /></button>
             </div>
           ))}
         </div>
       )}
       {err && <div className="tray-error" role="alert">{err}</div>}
       <textarea ref={ta} rows={1} maxLength={30000} aria-label="Message" placeholder={p.busy ? "Guide the reply while it works…" : "Message ϑbsidian…"} value={text} onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }} />
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            submit();
+          }
+        }} />
       <div className="composer-bar">
         <button className="cbtn" type="button" title="Attach files — images, PDFs, docs, code (or paste / drop)" aria-label="Attach files" onClick={() => fi.current?.click()}><Icon n="paperclip" /></button>
         <input ref={fi} type="file" multiple hidden onChange={(e) => { if (e.target.files) add([...e.target.files]); e.target.value = ""; }} />

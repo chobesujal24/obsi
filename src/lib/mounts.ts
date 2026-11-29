@@ -35,9 +35,9 @@ async function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBReq
   return new Promise((res, rej) => {
     const t = db.transaction(STORE, mode);
     const req = fn(t.objectStore(STORE));
-    req.onsuccess = () => res(req.result);
-    req.onerror = () => rej(req.error);
-    t.oncomplete = () => db.close();
+    t.oncomplete = () => { db.close(); res(req.result); };
+    t.onerror = () => { db.close(); rej(t.error || req.error); };
+    t.onabort = () => { db.close(); rej(t.error || new Error("IndexedDB transaction aborted")); };
   });
 }
 export async function saveHandle(chatId: string, h: DirHandle) { try { await tx("readwrite", (s) => s.put(h, chatId)); } catch { /* private mode */ } }

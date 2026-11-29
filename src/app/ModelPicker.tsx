@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { MODELS, EFFORTS } from "../lib/content";
 import { Icon, cx, cssVars } from "./ui";
 import { selectedRoute, useModelCatalog } from "../lib/modelCatalog";
@@ -31,7 +31,10 @@ export function ModelPicker({ model, setModel, effort, setEffort, plan }: {
   const [maxH, setMaxH] = useState(560);
   const [query, setQuery] = useState("");
   const { models: catalog, status, revision } = useModelCatalog();
+  const popId = useId();
   const ref = useRef<HTMLDivElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const idx = Math.max(0, EFFORTS.findIndex((e) => e.id === effort));
   const eff = EFFORTS[idx];
   const m = MODELS.find((x) => x.id === model) ?? MODELS.find((x) => x.id === "flint")!;
@@ -47,13 +50,23 @@ export function ModelPicker({ model, setModel, effort, setEffort, plan }: {
   const provider = getProvider();
   const activeChain = candidatesFor(m.id, provider, m.openrouter, provider.map[m.id]);
 
+  const closePicker = (restoreFocus = false) => {
+    setOpen(false);
+    if (restoreFocus) requestAnimationFrame(() => btnRef.current?.focus());
+  };
+
   useEffect(() => {
     if (!open) return;
-    const c = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
-    const k = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    const raf = requestAnimationFrame(() => searchRef.current?.focus());
+    const c = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node)) closePicker(false); };
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); closePicker(true); } };
     document.addEventListener("pointerdown", c);
     document.addEventListener("keydown", k);
-    return () => { document.removeEventListener("pointerdown", c); document.removeEventListener("keydown", k); };
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener("pointerdown", c);
+      document.removeEventListener("keydown", k);
+    };
   }, [open]);
 
   const toggle = () => {
@@ -70,18 +83,28 @@ export function ModelPicker({ model, setModel, effort, setEffort, plan }: {
   };
 
   return (
-    <div className="mp" ref={ref} data-effort={eff.id} style={cssVars({ "--lvl": eff.lvl })} onKeyDown={(e) => {
-      if (!open) return;
-      if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT" && (e.target as HTMLInputElement).type !== "range") {
-        const first = filtered.find((x) => !(x.min_plan === "plus" && !plusOk));
-        if (first) { e.preventDefault(); setModel(first.id); setOpen(false); setQuery(""); }
-      }
-    }}>
+    <div
+      className="mp"
+      ref={ref}
+      data-effort={eff.id}
+      style={cssVars({ "--lvl": eff.lvl })}
+      onBlur={(e) => { if (open && !e.currentTarget.contains(e.relatedTarget as Node)) closePicker(false); }}
+      onKeyDown={(e) => {
+        if (!open) return;
+        if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT" && (e.target as HTMLInputElement).type !== "range") {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          const first = filtered.find((x) => !(x.min_plan === "plus" && !plusOk));
+          if (first) { e.preventDefault(); setModel(first.id); setQuery(""); closePicker(true); }
+        }
+      }}
+    >
       <button
+        ref={btnRef}
         type="button"
         className={cx("mp-btn", { open })}
         aria-haspopup="dialog"
         aria-expanded={open}
+        aria-controls={open ? popId : undefined}
         title={`${m.label} · reasoning ${eff.label.toLowerCase()} — ${m.tagline}`}
         onClick={toggle}
       >
@@ -91,11 +114,11 @@ export function ModelPicker({ model, setModel, effort, setEffort, plan }: {
         <span className="mp-chev"><Icon n="chevronDown" /></span>
       </button>
       {open && (
-        <div className={cx("mp-pop", { down })} role="dialog" aria-label="Choose model and reasoning effort" style={{ maxHeight: maxH }}>
+        <div id={popId} className={cx("mp-pop", { down })} role="dialog" aria-label="Choose model and reasoning effort" style={{ maxHeight: maxH }}>
           <div className="mp-aura" aria-hidden="true" />
           <div className="mp-scroll">
-            <div className="mp-sec">Model <span className="mp-catalog-status">{status === "live" ? "Live OpenRouter pricing" : status === "loading" ? "Loading routes..." : status === "cached" ? "Cached pricing" : "Catalog unavailable"}</span></div>
-            <label className="mp-search"><Icon n="search" size={14} /><input aria-label="Search models" placeholder="Search models or routes" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+            <div className="mp-sec mp-sec-row"><span>Model</span> <span className="mp-catalog-status">{status === "live" ? "Live OpenRouter pricing" : status === "loading" ? "Loading routes..." : status === "cached" ? "Cached pricing" : "Catalog unavailable"}</span></div>
+            <label className="mp-search"><Icon n="search" size={14} /><input ref={searchRef} aria-label="Search models" placeholder="Search models or routes" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
             <div className="mp-models">
               {filtered.map((x) => {
                 const locked = x.min_plan === "plus" && !plusOk;
@@ -106,9 +129,10 @@ export function ModelPicker({ model, setModel, effort, setEffort, plan }: {
                   <button
                     key={x.id}
                     type="button"
+                    aria-pressed={x.id === m.id}
                     className={cx("mp-model", { active: x.id === m.id, locked })}
                     title={locked ? `${x.label} requires Plus or your own API key` : `${x.tagline} · ${upstream}`}
-                    onClick={() => { if (!locked) { setModel(x.id); setOpen(false); setQuery(""); } }}
+                    onClick={() => { if (!locked) { setModel(x.id); setQuery(""); closePicker(true); } }}
                   >
                     <span className="mp-dot" aria-hidden="true" style={{ background: MODEL_DOT[x.id] || "var(--muted)" }} />
                     <span className="mp-m-main">
@@ -145,7 +169,7 @@ export function ModelPicker({ model, setModel, effort, setEffort, plan }: {
               <p className="mp-e-hint">{eff.desc}</p>
             </div>
             {lockedAny && (
-              <div className="mp-note">Silver & Opal need Plus or your own OpenRouter API key. <a href="#/pricing" onClick={(e) => e.stopPropagation()}>See plans →</a></div>
+              <div className="mp-note">Silver &amp; Opal need Plus or your own API key (OpenRouter, Kilo Gateway, or OVHcloud). <a href="#/pricing" onClick={(e) => e.stopPropagation()}>See plans →</a></div>
             )}
           </div>
           <div className="mp-foot" key={revision}>

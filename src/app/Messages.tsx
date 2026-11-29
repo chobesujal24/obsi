@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { MODELS, EFFORTS } from "../lib/content";
 import type { Block, Msg, AFile } from "../lib/ai";
-import { Icon, LogoMark, Md, cx, fileIcon, fmtSize, money } from "./ui";
+import { Icon, LogoMark, Md, cx, fileIcon, fmtSize, money, safeUrl } from "./ui";
 import { downloadFile } from "./FilePanel";
 import { GATEWAYS } from "../lib/gateways";
 
@@ -40,13 +40,13 @@ export function FileCards({ list, onOpen }: { list: AFile[]; onOpen: (p: string)
 }
 
 function SearchHits({ b }: { b: ToolB }) {
-  const hits = (b.output || "").split(/\n\n+/).map((x) => x.split("\n")).filter((x) => x.length >= 2 && /^https?:/.test(x[1]));
+  const hits = (b.output || "").split(/\n\n+/).map((x) => x.split("\n")).map(([title, rawUrl]) => ({ title, url: safeUrl(rawUrl || "", "link") })).filter((x): x is { title: string; url: string } => !!x.title && !!x.url);
   const q = b.label.match(/“(.*)”/)?.[1] || b.label;
   return (
     <div className="tr-search svelte-1959dy6">
       <div className="tr-query"><Icon n="search" /><span>{q}</span><small>{hits.length} result{hits.length === 1 ? "" : "s"}</small></div>
-      <ol className="tr-hits">{hits.map(([title, url]) => { let host = url; try { host = new URL(url).hostname.replace(/^www\./, ""); } catch { /* keep */ } return (
-        <li key={url}><a href={url} target="_blank" rel="noopener noreferrer"><span className="tr-hit-site"><img alt="" loading="lazy" src={`https://www.google.com/s2/favicons?domain=${host}&sz=32`} /> <span>{host}</span></span> <span className="tr-hit-title">{title}</span></a></li>); })}</ol>
+      <ol className="tr-hits">{hits.map(({ title, url }) => { let host = url; try { host = new URL(url).hostname.replace(/^www\./, ""); } catch { /* keep */ } return (
+        <li key={url}><a href={url} target="_blank" rel="noopener noreferrer"><span className="tr-hit-site"><img alt="" loading="lazy" src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=32`} /> <span>{host}</span></span> <span className="tr-hit-title">{title}</span></a></li>); })}</ol>
     </div>
   );
 }
@@ -103,7 +103,7 @@ function Tool({ b, files, onOpen }: { b: ToolB; files: Record<string, AFile>; on
   const produced = (b.files || []).map((p) => files[p]).filter((f): f is AFile => !!f && !(b.name === "generate_image"));
   return (
     <div className={cx("blk tool", { running, failed, open })}>
-      <button className="tool-row" type="button" aria-expanded={open} onClick={() => (has ? setOpen(!open) : produced[0] && onOpen(produced[0].path))}>
+      <button className="tool-row" type="button" aria-expanded={has ? open : undefined} onClick={() => (has ? setOpen(!open) : produced[0] && onOpen(produced[0].path))}>
         <span className="tool-icon"><Icon n={TOOL_ICON[b.name] || "wrench"} /></span> <span className={cx("tool-label", { shimmering: running })}>{b.label}</span>
         {b.detail && <span className="tool-detail">{b.detail}</span>}
         <span className="tool-status">{running ? <span className="spin" /> : failed ? <span className="bad"><Icon n="circleX" /></span> : null}</span>
@@ -118,16 +118,34 @@ function Tool({ b, files, onOpen }: { b: ToolB; files: Record<string, AFile>; on
 }
 
 function ImageCard({ b, onOpen, onZoom }: { b: ImageB; onOpen: (p: string) => void; onZoom: (u: string) => void }) {
-  const [loaded, setLoaded] = useState(false); const [expanded, setExpanded] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+  const safeSrc = safeUrl(b.url, "image") || "";
+  const imgSrc = retry > 0 && /^https?:/i.test(safeSrc)
+    ? `${safeSrc}${safeSrc.includes("?") ? "&" : "?"}_r=${retry}`
+    : safeSrc;
+  useEffect(() => { setLoaded(false); setFailed(false); }, [b.url]);
   return (
-    <figure className={cx("imgcard svelte-1szayj1", { done: true, loaded })}>
+    <figure className={cx("imgcard svelte-1szayj1", { done: true, loaded: loaded && !failed })}>
       <div className="ic-frame">
-        {!loaded && <div className="ic-canvas" aria-hidden="true"><span className="ic-blob b1" /><span className="ic-blob b2" /><span className="ic-blob b3" /> <span className="ic-grain" /></div>}
-        <button className="ic-final-btn" type="button" aria-label="View full size" onClick={() => onZoom(b.url)}><img className="ic-final" src={b.url} alt={b.prompt} onLoad={() => setLoaded(true)} /></button>
+        {!loaded && !failed && <div className="ic-canvas" aria-hidden="true"><span className="ic-blob b1" /><span className="ic-blob b2" /><span className="ic-blob b3" /> <span className="ic-grain" /></div>}
+        {failed || !imgSrc ? (
+          <div className="ic-fallback" role="status">
+            <Icon n="image" />
+            <span>Image failed to load.</span>
+            {safeSrc && <button type="button" className="btn-sm" onClick={() => { setFailed(false); setLoaded(false); setRetry((r) => r + 1); }}><Icon n="rotateCw" /> Retry</button>}
+          </div>
+        ) : (
+          <button className="ic-final-btn" type="button" aria-label={`View ${b.path} full size`} onClick={() => onZoom(imgSrc)}>
+            <img className="ic-final" src={imgSrc} alt={b.prompt || b.path} onLoad={() => setLoaded(true)} onError={() => { setFailed(true); setLoaded(false); }} />
+          </button>
+        )}
         <div className="ic-actions">
-          <button type="button" title="View full size" onClick={() => onZoom(b.url)}><Icon n="maximize2" /></button>
-          <button type="button" title="Show in Files" onClick={() => onOpen(b.path)}><Icon n="folderOpen" /></button>
-          <a title="Download" href="#" onClick={(e) => { e.preventDefault(); void downloadFile({ path: b.path, url: b.url, size: 0, updated: Date.now() }); }}><Icon n="download" /></a>
+          {!failed && imgSrc && <button type="button" title="View full size" aria-label="View full size" onClick={() => onZoom(imgSrc)}><Icon n="maximize2" /></button>}
+          <button type="button" title="Show in Files" aria-label={`Show ${b.path} in Files`} onClick={() => onOpen(b.path)}><Icon n="folderOpen" /></button>
+          {imgSrc && <button type="button" title="Download" aria-label={`Download ${b.path}`} onClick={() => void downloadFile({ path: b.path, url: safeSrc, size: 0, updated: Date.now() })}><Icon n="download" /></button>}
         </div>
       </div>
       <figcaption>
@@ -177,7 +195,7 @@ function QuestionCard({ b, onAnswer }: { b: QuestionB; onAnswer?: (id: string, a
               );
             })}
             {!done && (showOther[q.header] ? (
-              <input className="q-other" placeholder="Your own answer…" value={other[q.header] || ""} onChange={(e) => setOther({ ...other, [q.header]: e.target.value })} autoFocus />
+              <input className="q-other" aria-label={`${q.header} custom answer`} placeholder="Your own answer…" value={other[q.header] || ""} onChange={(e) => setOther({ ...other, [q.header]: e.target.value })} autoFocus />
             ) : (
               <button type="button" className="q-opt q-other-btn" onClick={() => setShowOther({ ...showOther, [q.header]: true })}><span className="q-mark" /><span className="q-label">Something else…</span></button>
             ))}
@@ -217,21 +235,22 @@ export function AiMessage({ m, live, files, onOpen, onZoom, onRegenerate, onPrev
   flush();
   const last = m.blocks[m.blocks.length - 1];
   const waiting = live && (!last || (last.type === "tool" && last.status !== "running") || (last.type === "think" && last.done));
+  const safeSources = (m.sources || []).map((s) => ({ ...s, url: safeUrl(s.url, "link") })).filter((s): s is { title: string; url: string } => !!s.url);
   return (
     <div className={cx("msg ai", { streaming: live })}>
       <div className={cx("ai-mark", { live })} aria-hidden="true"><LogoMark size={28} className="ai-logo" /></div>
       <div className="ai-body">
         {out}
         {waiting && <div className="blk waiting"><span className="dots"><i /><i /><i /></span></div>}
-        {!live && !!m.sources?.length && (
+        {!live && safeSources.length > 0 && (
           <div className="srcs" aria-label="Sources">
-            {m.sources.map((s) => <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer" title={s.url}><Icon n="externalLink" />{s.title}</a>)}
+            {safeSources.map((s) => <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer" title={s.url}><Icon n="externalLink" /><span className="src-lbl">{s.title}</span></a>)}
           </div>
         )}
         {!live && (
           <div className="msg-actions">
-            <button className="act" type="button" title={copied ? "Copied" : "Copy"} onClick={() => { navigator.clipboard?.writeText(m.text); setCopied(true); setTimeout(() => setCopied(false), 1200); }}><Icon n={copied ? "check" : "copy"} /></button>
-            {onRegenerate && <button className="act" type="button" title="Regenerate" onClick={onRegenerate}><Icon n="rotateCw" /></button>}
+            <button className="act" type="button" title={copied ? "Copied" : "Copy"} aria-label={copied ? "Copied reply" : "Copy reply"} onClick={() => { navigator.clipboard?.writeText(m.text); setCopied(true); setTimeout(() => setCopied(false), 1200); }}><Icon n={copied ? "check" : "copy"} /></button>
+            {onRegenerate && <button className="act" type="button" title="Regenerate" aria-label="Regenerate reply" onClick={onRegenerate}><Icon n="rotateCw" /></button>}
             {model && <span className="act-model" title={`${model} at ${eff} effort`}><i /> {model} · {eff}</span>}
             {m.gateway && <span className="act-model act-gateway" title="Gateway that served this reply">via {GATEWAYS[m.gateway as keyof typeof GATEWAYS]?.short || m.gateway}</span>}
             {m.cost !== undefined && <span className="act-cost" title="Cost of this reply">{money(m.cost)}</span>}
@@ -242,25 +261,43 @@ export function AiMessage({ m, live, files, onOpen, onZoom, onRegenerate, onPrev
   );
 }
 
-export function UserMessage({ m, onEdit, onZoom }: { m: Msg; onEdit?: (t: string) => void; onZoom: (u: string) => void }) {
+export function UserMessage({ m, onEdit, onZoom, files, onOpen }: { m: Msg; onEdit?: (t: string) => void; onZoom: (u: string) => void; files?: Record<string, AFile>; onOpen?: (p: string) => void }) {
   const [edit, setEdit] = useState(false); const [t, setT] = useState(m.text); const [copied, setCopied] = useState(false); const ta = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { if (edit && ta.current) { ta.current.style.height = "auto"; ta.current.style.height = ta.current.scrollHeight + "px"; } }, [edit, t]);
   const imgs = (m.attachments || []).filter((a) => a.type.startsWith("image/")), docs = (m.attachments || []).filter((a) => !a.type.startsWith("image/"));
   return (
     <div className="msg user">
       <div className="user-stack">
-        {imgs.length > 0 && <div className={cx("u-images", { single: imgs.length === 1 })}>{imgs.map((a, i) => <button key={i} className="u-img" aria-label="View image" onClick={() => onZoom(a.data)}><img loading="lazy" src={a.data} alt={a.name} /></button>)}</div>}
-        {docs.length > 0 && <div className="u-docs">{docs.map((a, i) => <button key={i} className="att-chip"><span className="att-icon"><Icon n={fileIcon(a.name)} /></span> <span className="att-name">{a.name}</span> <span className="att-size">{fmtSize(a.size)}</span></button>)}</div>}
+        {imgs.length > 0 && <div className={cx("u-images", { single: imgs.length === 1 })}>{imgs.map((a, i) => <button key={i} type="button" className="u-img" aria-label={`View ${a.name}`} onClick={() => onZoom(a.data)}><img loading="lazy" src={a.data} alt={a.name} /></button>)}</div>}
+        {docs.length > 0 && (
+          <div className="u-docs">
+            {docs.map((a, i) => {
+              const canOpen = !!onOpen && !!files?.[a.name];
+              const inner = <><span className="att-icon"><Icon n={fileIcon(a.name)} /></span> <span className="att-name">{a.name}</span> <span className="att-size">{fmtSize(a.size)}</span></>;
+              return canOpen
+                ? <button key={i} type="button" className="att-chip" onClick={() => onOpen!(a.name)}>{inner}</button>
+                : <div key={i} className="att-chip">{inner}</div>;
+            })}
+          </div>
+        )}
         {edit ? (
           <div className="u-edit">
-            <textarea ref={ta} rows={1} aria-label="Edit message" value={t} autoFocus onChange={(e) => setT(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setEdit(false); if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); setEdit(false); if (t.trim()) onEdit?.(t.trim()); } }} />
+            <textarea ref={ta} rows={1} aria-label="Edit message" value={t} autoFocus onChange={(e) => setT(e.target.value)} onKeyDown={(e) => {
+              if (e.key === "Escape") setEdit(false);
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                setEdit(false);
+                if (t.trim()) onEdit?.(t.trim());
+              }
+            }} />
             <div className="u-edit-bar"><button type="button" className="u-edit-cancel" onClick={() => { setEdit(false); setT(m.text); }}>Cancel</button> <button type="button" className="u-edit-send" onClick={() => { setEdit(false); if (t.trim()) onEdit?.(t.trim()); }}>Send</button></div>
           </div>
         ) : m.text ? <div className="bubble">{m.text}</div> : null}
         {!edit && (
           <div className="u-actions">
-            <button className="act" type="button" title={copied ? "Copied" : "Copy"} onClick={() => { navigator.clipboard?.writeText(m.text); setCopied(true); setTimeout(() => setCopied(false), 1200); }}><Icon n={copied ? "check" : "copy"} /></button>
-            {onEdit && <button className="act" type="button" title="Edit message" onClick={() => setEdit(true)}><Icon n="pencil" /></button>}
+            <button className="act" type="button" title={copied ? "Copied" : "Copy"} aria-label={copied ? "Copied message" : "Copy message"} onClick={() => { navigator.clipboard?.writeText(m.text); setCopied(true); setTimeout(() => setCopied(false), 1200); }}><Icon n={copied ? "check" : "copy"} /></button>
+            {onEdit && <button className="act" type="button" title="Edit message" aria-label="Edit message" onClick={() => setEdit(true)}><Icon n="pencil" /></button>}
           </div>
         )}
       </div>

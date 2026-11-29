@@ -2,8 +2,13 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "../lib/router";
 import { MODELS, PLANS } from "../lib/content";
-import { usePersisted, useMode, useThemes, logout, updateUser, updateEmail, applyTheme, saveCustomTheme, deleteCustomTheme, setThemeId, getProvider, setProvider, isDark, BUILTIN_THEMES, type User, type Mode, type Theme } from "../lib/store";
-import { Avatar, Icon, cx, cssVars, fmtSize, money, renderMarkdown } from "./ui";
+import {
+  usePersisted, useMode, useThemes, logout, updateUser, updateEmail, applyTheme,
+  saveCustomTheme, deleteCustomTheme, setThemeId, getProvider, setProvider, isDark,
+  sanitizeBgImageUrl, sanitizeCssVarName, sanitizeCssVarValue, ssGet, ssDel, ssSet,
+  BUILTIN_THEMES, type User, type Mode, type Theme,
+} from "../lib/store";
+import { Avatar, Icon, cx, cssVars, fmtSize, money, renderMarkdown, safeUrl } from "./ui";
 import { forgetHandle } from "../lib/mounts";
 import { useChatStore } from "../lib/chatStore";
 import { emptyMemory, normaliseMemory, type MemoryNotebook } from "../lib/memory";
@@ -22,7 +27,7 @@ export default function Account({ user }: { user: User }) {
   const [resetUsed, setResetUsed] = usePersisted<boolean>(K("reset_used"), false);
   const [cur, setCur] = useState("profile"); const main = useRef<HTMLElement>(null);
   const jump = (id: string) => { setCur(id); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); };
-  useEffect(() => { const s = sessionStorage.getItem("obsidian_section"); if (s) { sessionStorage.removeItem("obsidian_section"); setTimeout(() => { setCur(s); document.getElementById(s)?.scrollIntoView({ block: "start" }); }, 60); } }, []);
+  useEffect(() => { const s = ssGet("obsidian_section"); if (s) { ssDel("obsidian_section"); setTimeout(() => { setCur(s); document.getElementById(s)?.scrollIntoView({ block: "start" }); }, 60); } }, []);
   useEffect(() => {
     const root = main.current;
     const update = () => {
@@ -48,7 +53,7 @@ export default function Account({ user }: { user: User }) {
           <a className="st-back" href="#/app" onClick={go("/app")}><Icon n="arrowUp" /><span>Back to chat</span></a>
           <div className="st-nav-title">Settings</div>
           {NAV.map(([id, ic, l]) => <a key={id} className={cx("st-link", { active: cur === id })} href={`#${id}`} onClick={(e) => { e.preventDefault(); jump(id); }}><Icon n={ic} /><span>{l}</span></a>)}
-          <button className="st-link st-signout" onClick={() => { logout(); navigate("/login"); }}><Icon n="logOut" /><span>Sign out</span></button>
+          <button type="button" className="st-link st-signout" onClick={() => { logout(); navigate("/login"); }}><Icon n="logOut" /><span>Sign out</span></button>
         </aside>
         <main className="st-main" ref={main}>
           <Profile user={user} />
@@ -75,8 +80,19 @@ function Profile({ user }: { user: User }) {
   const plan = PLANS.find((p) => p.id === user.plan)!;
   const saveName = () => { const n = name.trim(); const err = n.length < 3 ? "Use at least 3 characters." : n.length > 24 ? "Use at most 24 characters." : !/^\w+$/.test(n) ? "Only letters, numbers and underscores are allowed." : updateUser({ username: n }); setMsg({ t: err || "Username updated.", ok: !err, f: "name" }); };
   const saveEmail = async () => { const e = email.trim().toLowerCase(); const err = await updateEmail(e); setMsg({ t: err || (e === user.email ? "Email updated." : `Email updated. Verify ${e} to unlock the full allowance.`), ok: !err, f: "email" }); };
-  const photo = (f: File) => { if (!/^image\/(png|jpeg|webp|gif)$/.test(f.type)) return setMsg({ t: "Use a PNG, JPEG, WebP or GIF image.", ok: false, f: "pic" }); if (f.size > 8 * 1048576) return setMsg({ t: "Images must be under 8 MB.", ok: false, f: "pic" }); const r = new FileReader(); r.onload = () => { updateUser({ avatar_url: String(r.result) }); setMsg(null); }; r.readAsDataURL(f); };
-  const note = (f: string) => msg?.f === f && <div className="st-hint" style={{ color: msg.ok ? "var(--ok)" : "var(--err)" }}>{msg.t}</div>;
+  const photo = (f: File) => {
+    if (!/^image\/(png|jpeg|webp|gif)$/.test(f.type)) return setMsg({ t: "Use a PNG, JPEG, WebP or GIF image.", ok: false, f: "pic" });
+    if (f.size > 8 * 1048576) return setMsg({ t: "Images must be under 8 MB.", ok: false, f: "pic" });
+    const r = new FileReader();
+    r.onload = () => {
+      const safe = safeUrl(String(r.result), "image");
+      if (!safe) { setMsg({ t: "Invalid image data.", ok: false, f: "pic" }); return; }
+      const err = updateUser({ avatar_url: safe });
+      setMsg(err ? { t: err, ok: false, f: "pic" } : null);
+    };
+    r.readAsDataURL(f);
+  };
+  const note = (f: string) => msg?.f === f && <div className="st-hint" role="status" style={{ color: msg.ok ? "var(--ok)" : "var(--err)" }}>{msg.t}</div>;
   return (
     <section className="st-section" id="profile">
       <div className="st-profile">
@@ -84,16 +100,16 @@ function Profile({ user }: { user: User }) {
         <input ref={fi} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={(e) => e.target.files?.[0] && photo(e.target.files[0])} />
         <div className="st-profile-meta">
           <div className="st-profile-name">{user.username}</div> <div className="st-muted">{user.email}</div>
-          <div className="st-badges"><span className="pill-badge">{plan.label} plan</span> {user.verified ? <span className="pill-badge ok">Verified</span> : <><span className="pill-badge warn">Unverified</span> <button className="st-textbtn" onClick={() => navigate("/verify")}>Verify now</button></>}</div>
-          <div className="st-avatar-actions"><button className="st-textbtn" onClick={() => fi.current?.click()}>{user.avatar_url ? "Change photo" : "Upload photo"}</button>{user.avatar_url && <><span className="st-dot">·</span> <button className="st-textbtn muted" onClick={() => updateUser({ avatar_url: undefined })}>Remove</button></>}</div>
+          <div className="st-badges"><span className="pill-badge">{plan.label} plan</span> {user.verified ? <span className="pill-badge ok">Verified</span> : <><span className="pill-badge warn">Unverified</span> <button type="button" className="st-textbtn" onClick={() => navigate("/verify")}>Verify now</button></>}</div>
+          <div className="st-avatar-actions"><button type="button" className="st-textbtn" onClick={() => fi.current?.click()}>{user.avatar_url ? "Change photo" : "Upload photo"}</button>{user.avatar_url && <><span className="st-dot">·</span> <button type="button" className="st-textbtn muted" onClick={() => updateUser({ avatar_url: undefined })}>Remove</button></>}</div>
           {note("pic")}
         </div>
       </div>
       <div className="st-card">
-        <div className="st-field"><div><div className="st-label">Username</div> <div className="st-hint">3–24 letters, numbers or underscores. Must be unique.</div></div>
-          <div className="st-inputrow"><input className="st-input" type="text" maxLength={24} autoComplete="off" spellCheck={false} value={name} onChange={(e) => setName(e.target.value)} /> <button className="btn btn-primary st-save" disabled={name.trim() === user.username} onClick={saveName}>Save</button></div>{note("name")}</div>
-        <div className="st-field"><div><div className="st-label">Email</div> <div className="st-hint">Changing it marks your account unverified until you confirm the new address.</div></div>
-          <div className="st-inputrow"><input className="st-input" type="email" autoComplete="email" spellCheck={false} value={email} onChange={(e) => setEmail(e.target.value)} /> <button className="btn btn-primary st-save" disabled={email.trim().toLowerCase() === user.email} onClick={saveEmail}>Save</button></div>{note("email")}</div>
+        <div className="st-field"><div><label htmlFor="st-username" className="st-label">Username</label> <div className="st-hint">3–24 letters, numbers or underscores. Must be unique.</div></div>
+          <div className="st-inputrow"><input id="st-username" className="st-input" type="text" maxLength={24} autoComplete="username" spellCheck={false} value={name} onChange={(e) => setName(e.target.value)} /> <button type="button" className="btn btn-primary st-save" disabled={name.trim() === user.username} onClick={saveName}>Save</button></div>{note("name")}</div>
+        <div className="st-field"><div><label htmlFor="st-email" className="st-label">Email</label> <div className="st-hint">Changing it marks your account unverified until you confirm the new address.</div></div>
+          <div className="st-inputrow"><input id="st-email" className="st-input" type="email" inputMode="email" autoComplete="email" spellCheck={false} value={email} onChange={(e) => setEmail(e.target.value)} /> <button type="button" className="btn btn-primary st-save" disabled={email.trim().toLowerCase() === user.email} onClick={saveEmail}>Save</button></div>{note("email")}</div>
       </div>
     </section>
   );
@@ -109,97 +125,222 @@ const RGB_OF: Record<string, string> = { "--bg": "--bg-rgb", "--panel-solid": "-
 
 function ThemeEditor({ initial, isNew, onClose }: { initial: Theme; isNew: boolean; onClose: () => void }) {
   const [t, setT] = useState<Theme>(initial); const [tab, setTab] = useState("Colours"); const [nk, setNk] = useState(""); const [nv, setNv] = useState("");
+  const [bgUrlInput, setBgUrlInput] = useState(() => (initial.vars["--bg-image"] || "").replace(/^url\("?|"?\)$/g, "").replace(/^none$/, ""));
+  const [err, setErr] = useState<string | null>(null);
   const formatRaw = (th: Theme) => `:root {\n  color-scheme: ${th.scheme === "dark" ? "dark" : "light"};\n${Object.entries(th.vars).map(([k, v]) => `  ${k}: ${v};`).join("\n")}\n}`;
   const [rawCss, setRawCss] = useState(() => formatRaw(initial));
+  const dlgRef = useRef<HTMLDialogElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const pressedOutside = useRef(false);
+
+  useEffect(() => {
+    const dlg = dlgRef.current;
+    if (dlg && !dlg.open) dlg.showModal();
+  }, []);
   useEffect(() => { applyTheme(t); }, [t]);
   useEffect(() => { if (tab === "Raw") setRawCss(formatRaw(t)); }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === "Escape") cancel(); }; addEventListener("keydown", k); return () => removeEventListener("keydown", k); });
+
   const cancel = () => { applyTheme(); onClose(); };
   const computed = (k: string) => t.vars[k] ?? getComputedStyle(document.documentElement).getPropertyValue(k).trim();
-  const set = (k: string, v: string) => setT((x) => { const vars = { ...x.vars, [k]: v }; if (RGB_OF[k] && /^#/.test(v)) vars[RGB_OF[k]] = rgbOf(v); if (k === "--bg" && /^#/.test(v)) vars["--bg-2"] = v; return { ...x, vars }; });
+  const set = (k: string, v: string) => {
+    const cleanKey = sanitizeCssVarName(k);
+    const cleanVal = cleanKey ? sanitizeCssVarValue(cleanKey, v) : null;
+    if (!cleanKey || !cleanVal) {
+      setErr(`Invalid or disallowed value for ${k}.`);
+      return false;
+    }
+    setErr(null);
+    setT((x) => {
+      const vars = { ...x.vars, [cleanKey]: cleanVal };
+      if (RGB_OF[cleanKey] && /^#/.test(cleanVal)) vars[RGB_OF[cleanKey]] = rgbOf(cleanVal);
+      if (cleanKey === "--bg" && /^#/.test(cleanVal)) vars["--bg-2"] = cleanVal;
+      return { ...x, vars };
+    });
+    return true;
+  };
   const setFont = (k: string, f: [string, string, string]) => setT((x) => ({ ...x, vars: { ...x.vars, [k]: f[1] }, fonts: f[2] ? [...new Set([...(x.fonts || []), `https://fonts.googleapis.com/css2?family=${f[2]}&display=swap`])] : x.fonts }));
   const scheme = (s: "light" | "dark") => setT((x) => ({ ...x, scheme: s, vars: { ...x.vars, "--stroke-rgb": s === "dark" ? "255, 255, 255" : "20, 20, 25" } }));
   const num = (k: string, d: number) => parseFloat(computed(k)) || d;
-  const chips = (k: string, list: [string, string, string][]) => <div className="te-chips">{list.map((f) => <button key={f[0]} className={cx("te-chip", { active: computed(k).includes(f[0] === "System" ? "system-ui, -apple" : f[0].split(" ")[0]) })} style={{ fontFamily: f[1] }} onClick={() => setFont(k, f)}>{f[0]}</button>)}</div>;
+  const chips = (k: string, list: [string, string, string][]) => <div className="te-chips">{list.map((f) => <button key={f[0]} type="button" className={cx("te-chip", { active: computed(k).includes(f[0] === "System" ? "system-ui, -apple" : f[0].split(" ")[0]) })} style={{ fontFamily: f[1] }} onClick={() => setFont(k, f)}>{f[0]}</button>)}</div>;
+  const save = () => {
+    if (!t.name.trim()) {
+      setErr("Enter a theme name.");
+      nameRef.current?.focus();
+      return;
+    }
+    saveCustomTheme({ ...t, name: t.name.trim() });
+    onClose();
+  };
+  const isOutside = (e: React.PointerEvent<HTMLDialogElement>, el: HTMLDialogElement) => {
+    const r = el.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+
   return createPortal(
-    <>
-      <div className="te-scrim" aria-hidden="true" onClick={cancel} />
-      <aside className="te" role="dialog" aria-label="Theme editor">
-        <header className="te-head"><div className="te-title"><span className="te-kicker">{isNew ? "New theme" : "Edit theme"}</span> <input className="te-name" placeholder="Theme name" maxLength={120} value={t.name} onChange={(e) => setT({ ...t, name: e.target.value })} /></div> <button className="ibtn" title="Close (Esc)" onClick={cancel}><Icon n="x" /></button></header>
-        <div className="te-bar"><div className="seg" title="Which variant you are editing — also pins the live preview"><button className={t.scheme !== "dark" ? "active" : undefined} onClick={() => scheme("light")}><Icon n="sun" /><span>Light</span></button> <button className={t.scheme === "dark" ? "active" : undefined} onClick={() => scheme("dark")}><Icon n="moon" /><span>Dark</span></button></div> <span className="te-variant-note">{t.scheme === "dark" ? "Dark UI" : "Light UI"} · changes preview live</span></div>
-        <nav className="te-tabs">{["Colours", "Background", "Fonts", "Shape", "Advanced", "Raw"].map((x) => <button key={x} className={tab === x ? "active" : undefined} onClick={() => setTab(x)}>{x}</button>)}</nav>
-        <div className="te-body">
-          {tab === "Colours" && COLOURS.map(([k, l]) => (
-            <div className="cf" key={k}><label className="cf-swatch" style={cssVars({ "--c": computed(k) })}><input type="color" value={toHex(computed(k))} onChange={(e) => set(k, e.target.value)} /></label> <div className="cf-main"><div className="cf-label">{l}</div> <input className="cf-text" type="text" spellCheck={false} value={computed(k)} onChange={(e) => set(k, e.target.value)} /></div></div>))}
-          {tab === "Background" && <>
-            <div className="te-group">Image</div>
-            <div className="te-bgimg"><div className="te-bgthumb" style={{ backgroundImage: t.vars["--bg-image"] }} /> <div className="te-bgctl"><input className="te-input" type="url" placeholder="https://… image URL" value={(t.vars["--bg-image"] || "").replace(/^url\("?|"?\)$/g, "").replace(/^none$/, "")} onChange={(e) => set("--bg-image", e.target.value ? `url("${e.target.value}")` : "none")} /></div></div>
-            <div className="te-fields"><label className="te-f"><span>Opacity · {num("--bg-image-opacity", 1)}</span> <input type="range" min={0} max={1} step={0.05} value={num("--bg-image-opacity", 1)} onChange={(e) => set("--bg-image-opacity", e.target.value)} /></label> <label className="te-f"><span>Blur · {num("--bg-image-blur", 0)}px</span> <input type="range" min={0} max={40} step={1} value={num("--bg-image-blur", 0)} onChange={(e) => set("--bg-image-blur", e.target.value + "px")} /></label></div>
-            <div className="te-group">Overlay (legibility tint over the image)</div>
-            <div className="te-chips">{([["None", "none"], ["Darken", "rgba(0,0,0,.45)"], ["Lighten", "rgba(255,255,255,.45)"], ["Fade down", "linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.7))"]] as const).map(([l, v]) => <button key={l} className={cx("te-chip", { active: (t.vars["--bg-overlay"] || "none") === v })} onClick={() => set("--bg-overlay", v)}>{l}</button>)}</div>
-            <div className="te-group">Ambient gradient</div>
-            <textarea className="te-input te-mono" rows={3} placeholder="none" value={t.vars["--bg-gradient"] || ""} onChange={(e) => set("--bg-gradient", e.target.value || "none")} />
-            <p className="te-hint">Any CSS gradients painted over the background colour, e.g. <code>radial-gradient(900px 600px at 10% -10%, rgba(120,90,255,.25), transparent 60%)</code>. With an image, make panels translucent in Colours so it shows through.</p>
-          </>}
-          {tab === "Fonts" && <>
-            <div className="te-group">Body &amp; UI</div>{chips("--font", FONTS)}
-            <div className="te-group">Headings</div>{chips("--display", FONTS)}
-            <div className="te-group">Code</div>{chips("--mono", MONOS)}
-            <div className="te-group">Text size · {num("--font-size", 15)}px</div> <input type="range" min={13} max={19} step={0.5} value={num("--font-size", 15)} onChange={(e) => set("--font-size", e.target.value + "px")} />
-          </>}
-          {tab === "Shape" && <>
-            <div className="te-group">Corner radius · {num("--radius", 14)}px</div> <input type="range" min={0} max={28} step={1} value={num("--radius", 14)} onChange={(e) => set("--radius", e.target.value + "px")} />
-            <div className="te-radius-demo"><span /><span /><span /></div>
-            <div className="te-group">Panel blur · {num("--blur", 18)}px</div> <input type="range" min={0} max={40} step={1} value={num("--blur", 18)} onChange={(e) => set("--blur", e.target.value + "px")} />
-            <div className="te-group">Shadow</div> <textarea className="te-input te-mono" rows={2} value={computed("--shadow")} onChange={(e) => set("--shadow", e.target.value)} />
-          </>}
-          {tab === "Advanced" && <>
-            <p className="te-hint">Every token this theme overrides. Add any other token by name.</p>
-            {Object.entries(t.vars).map(([k, v]) => <div className="te-adv" key={k}><code>{k}</code> <input className="te-input te-mono" type="text" value={v} onChange={(e) => set(k, e.target.value)} /> <button className="ibtn" title="Remove" onClick={() => setT((x) => { const vars = { ...x.vars }; delete vars[k]; return { ...x, vars }; })}><Icon n="x" /></button></div>)}
-            <div className="te-adv add"><input className="te-input te-mono" placeholder="--name" value={nk} onChange={(e) => setNk(e.target.value)} /> <input className="te-input te-mono" placeholder="value" value={nv} onChange={(e) => setNv(e.target.value)} /> <button className="btn-sm" onClick={() => { if (/^--[\w-]+$/.test(nk.trim()) && nv.trim()) { set(nk.trim(), nv.trim()); setNk(""); setNv(""); } }}>Add</button></div>
-          </>}
-          {tab === "Raw" && <>
-            <textarea className="te-input te-mono" rows={16} spellCheck={false} value={rawCss} onChange={(e) => {
-              const src = e.target.value;
-              setRawCss(src);
-              const vars: Record<string, string> = {};
-              for (const m of src.matchAll(/(--[\w-]+)\s*:\s*([^;}\n]+);/g)) vars[m[1]] = m[2].trim();
-              const sm = src.match(/color-scheme\s*:\s*(light|dark)/i);
-              setT((prev) => ({ ...prev, scheme: sm ? (sm[1].toLowerCase() as "light" | "dark") : prev.scheme, vars }));
-            }} />
-            <p className="te-hint">The full theme source — overrides layered on top of the default theme. You can also ask ϑbsidian in chat to design or edit a theme for you.</p>
-          </>}
+    <dialog
+      ref={dlgRef}
+      className="te"
+      closedby="any"
+      aria-labelledby="te-dialog-title"
+      onCancel={(e) => { e.preventDefault(); cancel(); }}
+      onPointerDown={(e) => { if (!("closedBy" in HTMLDialogElement.prototype)) pressedOutside.current = isOutside(e, e.currentTarget); }}
+      onPointerUp={(e) => { if (!("closedBy" in HTMLDialogElement.prototype) && pressedOutside.current && isOutside(e, e.currentTarget)) cancel(); pressedOutside.current = false; }}
+    >
+      <header className="te-head">
+        <div className="te-title">
+          <span id="te-dialog-title" className="te-kicker">{isNew ? "New theme" : "Edit theme"}</span>
+          <input ref={nameRef} className="te-name" aria-label="Theme name" placeholder="Theme name" maxLength={120} value={t.name} onChange={(e) => { setT({ ...t, name: e.target.value }); if (err) setErr(null); }} />
         </div>
-        <footer className="te-foot"><button className="btn btn-ghost" onClick={cancel}>Cancel</button> <button className="btn btn-primary" onClick={() => { if (!t.name.trim()) return; saveCustomTheme({ ...t, name: t.name.trim() }); onClose(); }}>{isNew ? "Create theme" : "Save"}</button></footer>
-      </aside>
-    </>, document.body);
+        <button type="button" className="ibtn" title="Close (Esc)" aria-label="Close theme editor" onClick={cancel}><Icon n="x" /></button>
+      </header>
+      <div className="te-bar">
+        <div className="seg" title="Which variant you are editing — also pins the live preview">
+          <button type="button" className={t.scheme !== "dark" ? "active" : undefined} onClick={() => scheme("light")}><Icon n="sun" /><span>Light</span></button>
+          <button type="button" className={t.scheme === "dark" ? "active" : undefined} onClick={() => scheme("dark")}><Icon n="moon" /><span>Dark</span></button>
+        </div>
+        <span className="te-variant-note">{t.scheme === "dark" ? "Dark UI" : "Light UI"} · changes preview live</span>
+      </div>
+      <nav className="te-tabs" aria-label="Theme editor sections">{["Colours", "Background", "Fonts", "Shape", "Advanced", "Raw"].map((x) => <button key={x} type="button" className={tab === x ? "active" : undefined} onClick={() => setTab(x)}>{x}</button>)}</nav>
+      <div className="te-body">
+        {tab === "Colours" && COLOURS.map(([k, l]) => (
+          <div className="cf" key={k}>
+            <label className="cf-swatch" style={cssVars({ "--c": computed(k) })}><input type="color" aria-label={`${l} colour picker`} value={toHex(computed(k))} onChange={(e) => set(k, e.target.value)} /></label>
+            <div className="cf-main"><div className="cf-label">{l}</div> <input className="cf-text" type="text" aria-label={`${l} value`} spellCheck={false} value={computed(k)} onChange={(e) => set(k, e.target.value)} /></div>
+          </div>))}
+        {tab === "Background" && <>
+          <div className="te-group">Image</div>
+          <div className="te-bgimg">
+            <div className="te-bgthumb" style={{ backgroundImage: t.vars["--bg-image"] }} />
+            <div className="te-bgctl">
+              <input
+                className="te-input"
+                type="url"
+                aria-label="Background image URL"
+                placeholder="https://… image URL"
+                value={bgUrlInput}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setBgUrlInput(val);
+                  if (!val.trim()) {
+                    setErr(null);
+                    setT((x) => ({ ...x, vars: { ...x.vars, "--bg-image": "none" } }));
+                    return;
+                  }
+                  const safe = sanitizeBgImageUrl(val);
+                  if (!safe) { setErr("Use an https:// image URL or safe PNG/JPEG/WebP data URI."); return; }
+                  setErr(null);
+                  setT((x) => ({ ...x, vars: { ...x.vars, "--bg-image": `url("${safe}")` } }));
+                }}
+              />
+            </div>
+          </div>
+          <div className="te-fields">
+            <label className="te-f"><span>Opacity · {num("--bg-image-opacity", 1)}</span> <input type="range" min={0} max={1} step={0.05} value={num("--bg-image-opacity", 1)} onChange={(e) => set("--bg-image-opacity", e.target.value)} /></label>
+            <label className="te-f"><span>Blur · {num("--bg-image-blur", 0)}px</span> <input type="range" min={0} max={40} step={1} value={num("--bg-image-blur", 0)} onChange={(e) => set("--bg-image-blur", e.target.value + "px")} /></label>
+          </div>
+          <div className="te-group">Overlay (legibility tint over the image)</div>
+          <div className="te-chips">{([["None", "none"], ["Darken", "rgba(0,0,0,.45)"], ["Lighten", "rgba(255,255,255,.45)"], ["Fade down", "linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.7))"]] as const).map(([l, v]) => <button key={l} type="button" className={cx("te-chip", { active: (t.vars["--bg-overlay"] || "none") === v })} onClick={() => set("--bg-overlay", v)}>{l}</button>)}</div>
+          <div className="te-group">Ambient gradient</div>
+          <textarea className="te-input te-mono" aria-label="Ambient gradient CSS" rows={3} placeholder="none" value={t.vars["--bg-gradient"] || ""} onChange={(e) => set("--bg-gradient", e.target.value || "none")} />
+          <p className="te-hint">Any CSS gradients painted over the background colour, e.g. <code>radial-gradient(900px 600px at 10% -10%, rgba(120,90,255,.25), transparent 60%)</code>. With an image, make panels translucent in Colours so it shows through.</p>
+        </>}
+        {tab === "Fonts" && <>
+          <div className="te-group">Body &amp; UI</div>{chips("--font", FONTS)}
+          <div className="te-group">Headings</div>{chips("--display", FONTS)}
+          <div className="te-group">Code</div>{chips("--mono", MONOS)}
+          <div className="te-group">Text size · {num("--font-size", 15)}px</div> <input type="range" aria-label="Text size" min={13} max={19} step={0.5} value={num("--font-size", 15)} onChange={(e) => set("--font-size", e.target.value + "px")} />
+        </>}
+        {tab === "Shape" && <>
+          <div className="te-group">Corner radius · {num("--radius", 14)}px</div> <input type="range" aria-label="Corner radius" min={0} max={28} step={1} value={num("--radius", 14)} onChange={(e) => set("--radius", e.target.value + "px")} />
+          <div className="te-radius-demo"><span /><span /><span /></div>
+          <div className="te-group">Panel blur · {num("--blur", 18)}px</div> <input type="range" aria-label="Panel blur" min={0} max={40} step={1} value={num("--blur", 18)} onChange={(e) => set("--blur", e.target.value + "px")} />
+          <div className="te-group">Shadow</div> <textarea className="te-input te-mono" aria-label="Shadow CSS" rows={2} value={computed("--shadow")} onChange={(e) => set("--shadow", e.target.value)} />
+        </>}
+        {tab === "Advanced" && <>
+          <p className="te-hint">Every token this theme overrides. Add any other token by name.</p>
+          {Object.entries(t.vars).map(([k, v]) => <div className="te-adv" key={k}><code>{k}</code> <input className="te-input te-mono" aria-label={`${k} value`} type="text" value={v} onChange={(e) => set(k, e.target.value)} /> <button type="button" className="ibtn" title={`Remove ${k}`} aria-label={`Remove ${k}`} onClick={() => setT((x) => { const vars = { ...x.vars }; delete vars[k]; return { ...x, vars }; })}><Icon n="x" /></button></div>)}
+          <div className="te-adv add">
+            <input className="te-input te-mono" aria-label="New CSS variable name" placeholder="--name" value={nk} onChange={(e) => setNk(e.target.value)} />
+            <input className="te-input te-mono" aria-label="New CSS variable value" placeholder="value" value={nv} onChange={(e) => setNv(e.target.value)} />
+            <button type="button" className="btn-sm" onClick={() => {
+              const cleanK = sanitizeCssVarName(nk);
+              const cleanV = cleanK ? sanitizeCssVarValue(cleanK, nv) : null;
+              if (!cleanK || !cleanV) { setErr("Enter a valid --variable-name and safe CSS value."); return; }
+              if (set(cleanK, cleanV)) { setNk(""); setNv(""); }
+            }}>Add</button>
+          </div>
+        </>}
+        {tab === "Raw" && <>
+          <textarea className="te-input te-mono" aria-label="Raw CSS variables" rows={16} spellCheck={false} value={rawCss} onChange={(e) => {
+            const src = e.target.value;
+            setRawCss(src);
+            const vars: Record<string, string> = {};
+            const rejected: string[] = [];
+            for (const m of src.matchAll(/(--[\w-]+)\s*:\s*([^;}\n]+);/g)) {
+              const cleanK = sanitizeCssVarName(m[1]);
+              const cleanV = cleanK ? sanitizeCssVarValue(cleanK, m[2]) : null;
+              if (cleanK && cleanV) vars[cleanK] = cleanV;
+              else rejected.push(m[1]);
+            }
+            setErr(rejected.length ? `Ignored disallowed values for: ${rejected.join(", ")}` : null);
+            const sm = src.match(/color-scheme\s*:\s*(light|dark)/i);
+            setT((prev) => ({ ...prev, scheme: sm ? (sm[1].toLowerCase() as "light" | "dark") : prev.scheme, vars }));
+          }} />
+          <p className="te-hint">The full theme source — overrides layered on top of the default theme. You can also ask ϑbsidian in chat to design or edit a theme for you.</p>
+        </>}
+      </div>
+      <footer className="te-foot">
+        {err && <span className="te-err" role="alert">{err}</span>}
+        <button type="button" className="btn btn-ghost" onClick={cancel}>Cancel</button>
+        <button type="button" className="btn btn-primary" onClick={save}>{isNew ? "Create theme" : "Save"}</button>
+      </footer>
+    </dialog>,
+    document.body
+  );
 }
 
 function Appearance() {
   const [mode, setMode] = useMode(); const { themes, current } = useThemes(); const [edit, setEdit] = useState<{ t: Theme; isNew: boolean } | null>(null);
   const blank = (from?: Theme): Theme => ({ id: "t-" + Math.random().toString(36).slice(2, 8), name: from ? `${from.name} copy` : "My theme", scheme: from?.scheme ?? (isDark() ? "dark" : "light"), vars: { ...(from?.vars || {}) }, fonts: from?.fonts });
   const card = (t: Theme | null) => {
-    const id = t?.id ?? "default"; const pick = () => setThemeId(id);
+    const id = t?.id ?? "default";
+    const name = t?.name ?? "Minimalist";
+    const pick = () => setThemeId(id);
     return (
-      <div key={id} role="button" tabIndex={0} className={cx("st-theme", { active: current === id })} onClick={pick} onKeyDown={(e) => { if (e.key === "Enter") pick(); }}>
-        <div className="st-mini" style={cssVars(t ? { "--mb": t.vars["--bg"] || "var(--bg)", "--mt": t.vars["--text"] || "var(--text)", "--ma": t.vars["--accent"] || "var(--accent)", "--ma2": t.vars["--bubble-user"] || t.vars["--accent-2"] || "var(--bubble-user)" } : isDark() ? { "--mb": "#0a0a0a", "--mt": "#e8e8e8", "--ma": "#ededed", "--ma2": "#ececec" } : { "--mb": "#fafafa", "--mt": "#26262b", "--ma": "#1c1c22", "--ma2": "#d9d9de" })}><div className="st-mini-side" /> <div className="st-mini-main"><i className="l1" /><i className="l2" /><i className="bub" /><i className="l3" /> <b className="send" /></div></div>
-        <div className="st-theme-foot"><span className="st-theme-name">{t?.name ?? "Minimalist"}</span> {current === id && <span className="st-theme-check"><Icon n="check" /></span>}
-          <span className="st-theme-actions"><button title={t ? "Edit" : "Customise a copy"} onClick={(e) => { e.stopPropagation(); setEdit(t ? { t, isNew: false } : { t: { ...blank(), name: "Minimalist copy" }, isNew: true }); }}><Icon n="pencil" /></button>{t && <button title="Delete" onClick={(e) => { e.stopPropagation(); if (confirm(`Delete theme "${t.name}"?`)) deleteCustomTheme(t.id); }}><Icon n="trash2" /></button>}</span></div>
-      </div>
+      <article key={id} className={cx("st-theme", { active: current === id })}>
+        <button type="button" className="st-theme-pick" aria-pressed={current === id} onClick={pick}>
+          <div className="st-mini" style={cssVars(t ? { "--mb": t.vars["--bg"] || "var(--bg)", "--mt": t.vars["--text"] || "var(--text)", "--ma": t.vars["--accent"] || "var(--accent)", "--ma2": t.vars["--bubble-user"] || t.vars["--accent-2"] || "var(--bubble-user)" } : isDark() ? { "--mb": "#0a0a0a", "--mt": "#e8e8e8", "--ma": "#ededed", "--ma2": "#ececec" } : { "--mb": "#fafafa", "--mt": "#26262b", "--ma": "#1c1c22", "--ma2": "#d9d9de" })}><div className="st-mini-side" /> <div className="st-mini-main"><i className="l1" /><i className="l2" /><i className="bub" /><i className="l3" /> <b className="send" /></div></div>
+          <span className="st-theme-name">{name}</span>
+        </button>
+        <div className="st-theme-foot">
+          <span className="st-theme-meta">{current === id && <span className="st-theme-check" aria-label="Active theme"><Icon n="check" /></span>}</span>
+          <span className="st-theme-actions">
+            <button type="button" title={t ? "Edit" : "Customise a copy"} aria-label={t ? `Edit ${name}` : `Customise a copy of ${name}`} onClick={() => setEdit(t ? { t, isNew: false } : { t: { ...blank(), name: "Minimalist copy" }, isNew: true })}><Icon n="pencil" /></button>
+            {t && <button type="button" title="Delete" aria-label={`Delete ${name}`} onClick={() => { if (confirm(`Delete theme "${t.name}"?`)) deleteCustomTheme(t.id); }}><Icon n="trash2" /></button>}
+          </span>
+        </div>
+      </article>
     );
   };
   return (
     <section className="st-section" id="appearance"><h2>Appearance</h2> <p className="st-lead">Themes restyle all of ϑbsidian — colours, background, fonts and shape. Pick one, customise it, or ask ϑbsidian in chat to design one for you.</p>
       <div className="st-card st-mode"><div><div className="st-label">Mode</div> <div className="st-hint">Follow your system, or pin light or dark on this device.</div></div>
-        <div className="seg">{(["system", "light", "dark"] as Mode[]).map((m) => <button key={m} className={mode === m ? "active" : undefined} onClick={() => setMode(m)}><Icon n={m === "system" ? "monitor" : m === "light" ? "sun" : "moon"} /><span>{m[0].toUpperCase() + m.slice(1)}</span></button>)}</div></div>
+        <div className="seg">{(["system", "light", "dark"] as Mode[]).map((m) => <button key={m} type="button" aria-pressed={mode === m} className={mode === m ? "active" : undefined} onClick={() => setMode(m)}><Icon n={m === "system" ? "monitor" : m === "light" ? "sun" : "moon"} /><span>{m[0].toUpperCase() + m.slice(1)}</span></button>)}</div></div>
       <div className="st-subhead">Built-in</div> <div className="st-themes">{card(null)}{BUILTIN_THEMES.map((bt) => (
-        <div key={bt.id} role="button" tabIndex={0} className={cx("st-theme", { active: current === bt.id })} onClick={() => setThemeId(bt.id)} onKeyDown={(e) => { if (e.key === "Enter") setThemeId(bt.id); }}>
-          <div className="st-mini" style={cssVars({ "--mb": bt.vars["--bg"], "--mt": bt.vars["--text"], "--ma": bt.vars["--accent"], "--ma2": bt.vars["--bubble-user"] })}><div className="st-mini-side" /> <div className="st-mini-main"><i className="l1" /><i className="l2" /><i className="bub" /><i className="l3" /> <b className="send" /></div></div>
-          <div className="st-theme-foot"><span className="st-theme-name">{bt.name}</span> {current === bt.id && <span className="st-theme-check"><Icon n="check" /></span>}
-            <span className="st-theme-actions"><button title="Customise a copy" onClick={(e) => { e.stopPropagation(); setEdit({ t: blank(bt), isNew: true }); }}><Icon n="pencil" /></button></span></div>
-        </div>
+        <article key={bt.id} className={cx("st-theme", { active: current === bt.id })}>
+          <button type="button" className="st-theme-pick" aria-pressed={current === bt.id} onClick={() => setThemeId(bt.id)}>
+            <div className="st-mini" style={cssVars({ "--mb": bt.vars["--bg"], "--mt": bt.vars["--text"], "--ma": bt.vars["--accent"], "--ma2": bt.vars["--bubble-user"] })}><div className="st-mini-side" /> <div className="st-mini-main"><i className="l1" /><i className="l2" /><i className="bub" /><i className="l3" /> <b className="send" /></div></div>
+            <span className="st-theme-name">{bt.name}</span>
+          </button>
+          <div className="st-theme-foot">
+            <span className="st-theme-meta">{current === bt.id && <span className="st-theme-check" aria-label="Active theme"><Icon n="check" /></span>}</span>
+            <span className="st-theme-actions">
+              <button type="button" title="Customise a copy" aria-label={`Customise a copy of ${bt.name}`} onClick={() => setEdit({ t: blank(bt), isNew: true })}><Icon n="pencil" /></button>
+            </span>
+          </div>
+        </article>
       ))}</div>
-      <div className="st-subhead">Your themes <button className="btn-sm" onClick={() => setEdit({ t: blank(), isNew: true })}><Icon n="plus" />New theme</button></div>
+      <div className="st-subhead">Your themes <button type="button" className="btn-sm" onClick={() => setEdit({ t: blank(), isNew: true })}><Icon n="plus" />New theme</button></div>
       {themes.length ? <div className="st-themes">{themes.map(card)}</div> : <div className="st-empty">No custom themes yet. Create one, or try asking: <em>“make me a cozy dark theme with a serif font”</em>.</div>}
       {edit && <ThemeEditor initial={edit.t} isNew={edit.isNew} onClose={() => setEdit(null)} />}
     </section>
@@ -219,11 +360,11 @@ function Memory({ memory, setMemory }: { memory: MemoryNotebook; setMemory: (f: 
       <>
         {editing ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <div className="st-label">MEMORY.md</div>
-            <textarea className="st-input mono" rows={8} value={draft} placeholder="- Prefer British spelling&#10;- Working on ..." onChange={(e) => setDraft(e.target.value)} style={{ height: "auto", padding: 10 }} />
+            <label htmlFor="st-mem-md" className="st-label">MEMORY.md</label>
+            <textarea id="st-mem-md" className="st-input mono" rows={8} value={draft} placeholder="- Prefer British spelling&#10;- Working on ..." onChange={(e) => setDraft(e.target.value)} style={{ height: "auto", padding: 10 }} />
             <div className="st-row" style={{ display: "flex", gap: 8 }}>
-              <button className="btn btn-primary btn-sm" onClick={() => { setMemory((m) => ({ ...m, main: draft.trim() })); setEditing(false); }}>Save</button>
-              <button className="btn-sm" onClick={() => { setDraft(memory.main); setEditing(false); }}>Cancel</button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => { setMemory((m) => ({ ...m, main: draft.trim() })); setEditing(false); }}>Save</button>
+              <button type="button" className="btn-sm" onClick={() => { setDraft(memory.main); setEditing(false); }}>Cancel</button>
             </div>
           </div>
         ) : memory.main.trim() ? (
@@ -236,16 +377,16 @@ function Memory({ memory, setMemory }: { memory: MemoryNotebook; setMemory: (f: 
             </summary>
             <div className="md st-memory-md" dangerouslySetInnerHTML={{ __html: renderMarkdown(f.content) }} />
             <div style={{ marginTop: 8, display: "flex", justifyContent: "flex-end" }}>
-              <button className="st-textbtn muted" onClick={() => setMemory((m) => ({ ...m, files: m.files.filter((x) => x.name !== f.name) }))}>Remove {f.name}</button>
+              <button type="button" className="st-textbtn muted" onClick={() => setMemory((m) => ({ ...m, files: m.files.filter((x) => x.name !== f.name) }))}>Remove {f.name}</button>
             </div>
           </details>
         ))}
       </>
     )}
     <div className="st-memory-actions" style={{ gap: 8 }}>
-      {!editing && <button className="btn-sm" onClick={() => setEditing(true)}><Icon n="pencil" />{memory.main.trim() ? "Edit MEMORY.md" : "Add note"}</button>}
+      {!editing && <button type="button" className="btn-sm" onClick={() => setEditing(true)}><Icon n="pencil" />{memory.main.trim() ? "Edit MEMORY.md" : "Add note"}</button>}
       {!empty && (
-        <button className={cx("btn-sm", { danger: arm })} onClick={() => { if (arm) { setMemory(() => emptyMemory()); setArm(false); } else { setArm(true); setTimeout(() => setArm(false), 4000); } }}>
+        <button type="button" className={cx("btn-sm", { danger: arm })} onClick={() => { if (arm) { setMemory(() => emptyMemory()); setArm(false); } else { setArm(true); setTimeout(() => setArm(false), 4000); } }}>
           <Icon n="trash2" /> {arm ? "Click again to forget everything" : "Forget everything"}
         </button>
       )}
@@ -285,11 +426,11 @@ function Provider() {
   };
   const keyField = (id: GatewayId, label: string, value: string, patch: (v: string) => void) => (
     <div className="st-field" key={id}>
-      <div><div className="st-label">{label}</div><div className="st-hint">{GATEWAYS[id].note} {id !== "ovh" && <>Create one at <a href={GATEWAYS[id].keyUrl} target="_blank" rel="noopener noreferrer">{GATEWAYS[id].keyUrl.replace(/^https?:\/\//, "")}</a>.</>} The key stays in this browser.</div></div>
+      <div><label htmlFor={`st-key-${id}`} className="st-label">{label}</label><div className="st-hint">{GATEWAYS[id].note} {id !== "ovh" && <>Create one at <a href={GATEWAYS[id].keyUrl} target="_blank" rel="noopener noreferrer">{GATEWAYS[id].keyUrl.replace(/^https?:\/\//, "")}</a>.</>} The key stays in this browser.</div></div>
       <div className="st-inputrow">
-        <input className="st-input mono" type={show[id] ? "text" : "password"} placeholder={id === "ovh" ? "Optional token" : "sk-…"} spellCheck={false} value={value} onChange={(e) => patch(e.target.value.trim())} />
-        <button className="btn-sm" onClick={() => setShow({ ...show, [id]: !show[id] })}><Icon n={show[id] ? "eyeOff" : "eye"} />{show[id] ? "Hide" : "Show"}</button>
-        <button className="btn-sm" onClick={() => void test(id)} disabled={tests[id]?.state === "testing"}>{tests[id]?.state === "testing" ? "Testing…" : "Test"}</button>
+        <input id={`st-key-${id}`} className="st-input mono" type={show[id] ? "text" : "password"} placeholder={id === "ovh" ? "Optional token" : "sk-…"} spellCheck={false} value={value} onChange={(e) => patch(e.target.value.trim())} />
+        <button type="button" className="btn-sm" aria-pressed={!!show[id]} aria-label={`${show[id] ? "Hide" : "Show"} ${label}`} onClick={() => setShow({ ...show, [id]: !show[id] })}><Icon n={show[id] ? "eyeOff" : "eye"} />{show[id] ? "Hide" : "Show"}</button>
+        <button type="button" className="btn-sm" onClick={() => void test(id)} disabled={tests[id]?.state === "testing"}>{tests[id]?.state === "testing" ? "Testing…" : "Test"}</button>
         {tests[id]?.state === "ok" && <span className="badge ok">✓ {tests[id].detail}</span>}
         {tests[id]?.state === "error" && <span className="badge err">{tests[id].detail}</span>}
       </div>
@@ -307,8 +448,8 @@ function Provider() {
           <input type="checkbox" className="switch" checked={!!p.ovhAnon} onChange={(e) => save({ ovhAnon: e.target.checked })} />
         </label>
         <div className="st-row" style={{ marginTop: 4 }}>
-          <button className="btn btn-primary st-save" onClick={() => save()}>{saved ? "Saved" : "Save providers"}</button>
-          <button className="btn-sm" onClick={() => { const next = getProvider(); setP({ ...next, key: "", kiloKey: "", ovhKey: "", ovhAnon: false, coalChain: ["openrouter", "kilo", "ovh"] }); setProvider({ ...next, key: "", kiloKey: "", ovhKey: "", ovhAnon: false, coalChain: ["openrouter", "kilo", "ovh"] }); }}>Clear all keys</button>
+          <button type="button" className="btn btn-primary st-save" onClick={() => save()}>{saved ? "Saved" : "Save providers"}</button>
+          <button type="button" className="btn-sm" onClick={() => { const next = getProvider(); setP({ ...next, key: "", kiloKey: "", ovhKey: "", ovhAnon: false, coalChain: ["openrouter", "kilo", "ovh"] }); setProvider({ ...next, key: "", kiloKey: "", ovhKey: "", ovhAnon: false, coalChain: ["openrouter", "kilo", "ovh"] }); }}>Clear all keys</button>
         </div>
       </div>
 
@@ -321,8 +462,8 @@ function Provider() {
             return (
               <span className={`chain-item${usable ? "" : " off"}`} key={id}>
                 <b>{i + 1}</b> {GATEWAYS[id].label} {usable ? <span className="badge ok">ready</span> : <span className="badge">no key</span>}
-                <button title="Move earlier" onClick={() => moveChain(i, -1)} disabled={i === 0}>↑</button>
-                <button title="Move later" onClick={() => moveChain(i, 1)} disabled={i === chain.length - 1}>↓</button>
+                <button type="button" title="Move earlier" aria-label={`Move ${GATEWAYS[id].label} earlier`} onClick={() => moveChain(i, -1)} disabled={i === 0}>↑</button>
+                <button type="button" title="Move later" aria-label={`Move ${GATEWAYS[id].label} later`} onClick={() => moveChain(i, 1)} disabled={i === chain.length - 1}>↓</button>
               </span>
             );
           })}
@@ -333,11 +474,11 @@ function Provider() {
       <div className="st-card" style={{ marginTop: 12 }}>
         <div className="st-label">OpenRouter model mapping</div>
         <p className="st-hint">Upstream OpenRouter model for each ϑbsidian model. Leave blank for the default shown. Kilo and OVHcloud have their own built-in mappings.</p>
-        <div className="st-keyrow">{MODELS.map((m) => <Fragment key={m.id}><span className="st-muted">{m.label}</span><input className="st-input mono" placeholder={m.openrouter} spellCheck={false} value={p.map[m.id] || ""} onChange={(e) => setP({ ...p, map: { ...p.map, [m.id]: e.target.value.trim() } })} /></Fragment>)}
-          <span className="st-muted">Images</span><select className="st-input" value={p.imageModel} onChange={(e) => setP({ ...p, imageModel: e.target.value })}><option value="flux">FLUX</option><option value="turbo">FLUX turbo</option><option value="kontext">FLUX Kontext</option></select></div>
+        <div className="st-keyrow">{MODELS.map((m) => <Fragment key={m.id}><label htmlFor={`st-map-${m.id}`} className="st-muted">{m.label}</label><input id={`st-map-${m.id}`} className="st-input mono" placeholder={m.openrouter} spellCheck={false} value={p.map[m.id] || ""} onChange={(e) => setP({ ...p, map: { ...p.map, [m.id]: e.target.value.trim() } })} /></Fragment>)}
+          <label htmlFor="st-img-model" className="st-muted">Images</label><select id="st-img-model" className="st-input" value={p.imageModel} onChange={(e) => setP({ ...p, imageModel: e.target.value })}><option value="flux">FLUX</option><option value="turbo">FLUX turbo</option><option value="kontext">FLUX Kontext</option></select></div>
         <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-          <button className="btn btn-primary st-save" onClick={() => save()}>{saved ? "Saved" : "Save mapping"}</button>
-          <button className="btn-sm" onClick={() => save({ map: {} })}>Reset defaults</button>
+          <button type="button" className="btn btn-primary st-save" onClick={() => save()}>{saved ? "Saved" : "Save mapping"}</button>
+          <button type="button" className="btn-sm" onClick={() => save({ map: {} })}>Reset defaults</button>
         </div>
       </div>
     </section>
@@ -350,11 +491,11 @@ function Notifications() {
   const toggle = async () => { if (!supported) return; if (live) return setOn(false); const r = await Notification.requestPermission(); setPerm(r); if (r === "granted") setOn(true); };
   return (
     <section className="st-section" id="notifications"><h2>Notifications</h2> <p className="st-lead">Get a notification on this device when ϑbsidian asks you something, needs your OK, or finishes a reply while you're away from your screens. Answer from here and the work carries on.</p>
-      <div className="st-card"><div className="toggle-row nt-row svelte-1bo6th4"><div className="toggle-text"><div className="toggle-title">Notifications on this device</div>
+      <div className="st-card"><div className="toggle-row nt-row svelte-1bo6th4"><div className="toggle-text"><label htmlFor="st-notify-switch" className="toggle-title">Notifications on this device</label>
         <div className="toggle-sub">{!supported ? "This browser can't receive notifications from websites." : perm === "denied" ? "Blocked in this browser's settings for this site: allow notifications there, then come back." : live ? "On. They only arrive when no ϑbsidian window has had your attention for a couple of minutes." : "Off."}</div>
-        {live && <div className="nt-actions"><button className="btn-sm" onClick={() => { new Notification("ϑbsidian", { body: "Notifications are working." }); setNote("Sent: it should appear in a moment."); }}><Icon n="bell" />Test</button> <button className="btn-sm" onClick={() => setOn(false)}>Turn off</button></div>}
-        {note && <div className="toggle-sub">{note}</div>}</div>
-        <input type="checkbox" className="switch" checked={live} disabled={!supported} onChange={toggle} /></div></div>
+        {live && <div className="nt-actions"><button type="button" className="btn-sm" onClick={() => { new Notification("ϑbsidian", { body: "Notifications are working." }); setNote("Sent: it should appear in a moment."); }}><Icon n="bell" />Test</button> <button type="button" className="btn-sm" onClick={() => setOn(false)}>Turn off</button></div>}
+        {note && <div className="toggle-sub" role="status">{note}</div>}</div>
+        <input id="st-notify-switch" type="checkbox" className="switch" checked={live} disabled={!supported} onChange={toggle} /></div></div>
     </section>
   );
 }
@@ -365,9 +506,9 @@ function Trash({ chats, setChats }: { chats: Chat[]; setChats: (f: (c: Chat[]) =
   if (!list.length) return <div className="st-empty">The Trash is empty.</div>;
   return (<>{list.map((c) => (
     <div className="st-trash-row" key={c.id}><span className="st-trash-icon"><Icon n="messageSquare" /></span> <div className="st-trash-meta"><span className="st-trash-title">{c.title}</span> <span className="st-muted">{ago(c.trashed!)} · {c.messages.length} messages</span></div>
-      <a className="btn-sm" href="#/app" onClick={(e) => { e.preventDefault(); sessionStorage.setItem("obsidian_open_chat", c.id); navigate("/app"); }}><Icon n="arrowLeft" />Open</a>
-      <button className="btn-sm" onClick={() => { setChats((cs) => cs.map((x) => (x.id === c.id ? { ...x, trashed: undefined } : x))); }}><Icon n="undo2" />Restore</button>
-      <button className="btn-sm danger" onClick={() => { if (confirm(`Permanently delete “${c.title}”? This cannot be undone.`)) { setChats((cs) => cs.filter((x) => x.id !== c.id)); forgetHandle(c.id); } }}><Icon n="trash2" />Delete</button></div>))}</>);
+      <a className="btn-sm" href="#/app" onClick={(e) => { e.preventDefault(); ssSet("obsidian_open_chat", c.id); navigate("/app"); }}><Icon n="arrowLeft" />Open</a>
+      <button type="button" className="btn-sm" onClick={() => { setChats((cs) => cs.map((x) => (x.id === c.id ? { ...x, trashed: undefined } : x))); }}><Icon n="undo2" />Restore</button>
+      <button type="button" className="btn-sm danger" onClick={() => { if (confirm(`Permanently delete “${c.title}”? This cannot be undone.`)) { setChats((cs) => cs.filter((x) => x.id !== c.id)); forgetHandle(c.id); } }}><Icon n="trash2" />Delete</button></div>))}</>);
 }
 
 function UsagePlan({ user, usage, setUsage, resetUsed, setResetUsed }: { user: User; usage: Usage; setUsage: (u: Usage) => void; resetUsed: boolean; setResetUsed: (b: boolean) => void }) {

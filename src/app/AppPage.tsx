@@ -4,7 +4,7 @@ import { MODELS, DEFAULT_MODEL, PLANS, FREE_UNVERIFIED, STARTER_ICONS, greeting,
 import type { ScannedFile } from "../lib/mounts";
 import { runAgent, runOffline, hasKey, type Msg, type AFile, type Attachment, type Block } from "../lib/ai";
 import { emptyMemory, normaliseMemory, type MemoryNotebook } from "../lib/memory";
-import { usePersisted, takePendingPrompt, type User } from "../lib/store";
+import { usePersisted, takePendingPrompt, lsGet, lsSet, lsDel, ssGet, ssDel, ssSet, type User } from "../lib/store";
 import { useChatStore } from "../lib/chatStore";
 import { ensurePermission, listHandles, pickFolder, saveHandle, scanFolder, supportsFolders, writeBack, type DirHandle } from "../lib/mounts";
 import { cachedModelInfo, selectedRoute } from "../lib/modelCatalog";
@@ -23,19 +23,18 @@ export const emptyUsage = (): Usage => ({ month: monthKey(), spent: 0, messages:
 export const budgetFor = (u: Pick<User, "plan" | "verified">) => (u.verified ? PLANS.find((p) => p.id === u.plan)?.budget ?? 5 : FREE_UNVERIFIED.budget);
 export const resetDate = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth() + 1, 1); };
 
-
 export default function AppPage({ user }: { user: User }) {
   const K = (k: string) => `obsidian_${user.email}_${k}`;
   const dbKey = K("chats");
-  const { chats, setChats, loaded, error: storageError, current: chatsRef } = useChatStore(dbKey);
+  const { chats, setChats, loaded, error: storageError, clearError, current: chatsRef } = useChatStore(dbKey);
 
   const [activeId, setActiveId] = useState<string | null>(null);
   const lastActiveKey = K("last_active");
   useEffect(() => {
     if (!loaded) return;
-    const id = sessionStorage.getItem("obsidian_open_chat");
-    if (id) sessionStorage.removeItem("obsidian_open_chat");
-    const saved = id || localStorage.getItem(lastActiveKey);
+    const id = ssGet("obsidian_open_chat");
+    if (id) ssDel("obsidian_open_chat");
+    const saved = id || lsGet(lastActiveKey);
     const match = saved && chatsRef.current.find((c) => c.id === saved);
     if (match) {
       setActiveId(match.id);
@@ -45,7 +44,7 @@ export default function AppPage({ user }: { user: User }) {
       if (files.length) { setSel(files[0]); setPanel(true); }
     }
   }, [loaded, lastActiveKey, chatsRef]);
-  useEffect(() => { if (loaded) { if (activeId) localStorage.setItem(lastActiveKey, activeId); else localStorage.removeItem(lastActiveKey); } }, [activeId, loaded, lastActiveKey]);
+  useEffect(() => { if (loaded) { if (activeId) lsSet(lastActiveKey, activeId); else lsDel(lastActiveKey); } }, [activeId, loaded, lastActiveKey]);
 
   const [rawMemory, setMemory] = usePersisted<MemoryNotebook | string[]>(K("memory"), emptyMemory());
   const memory = useMemo(() => normaliseMemory(rawMemory), [rawMemory]);
@@ -68,6 +67,8 @@ export default function AppPage({ user }: { user: User }) {
   const steerQueue = useRef<string[]>([]);
   const waiters = useRef(new Map<string, (ans: string) => void>());
   const activeRef = useRef(activeId); activeRef.current = activeId;
+  const toastTimer = useRef<number | null>(null);
+  const lightboxRef = useRef<HTMLDialogElement>(null);
 
   const active = chats.find((c) => c.id === activeId) || null;
   const readOnly = !!active?.trashed;
@@ -77,10 +78,26 @@ export default function AppPage({ user }: { user: User }) {
   const left = user.verified ? Infinity : Math.max(0, FREE_UNVERIFIED.max_messages - sent);
   const hello = useMemo(() => greeting(user.share_username === false ? "" : user.username), [welcomeKey, user.username, user.share_username]); // eslint-disable-line react-hooks/exhaustive-deps
   const starters = useMemo(() => pickStarters(), [welcomeKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const say = (msg: string, undo?: () => void) => { setToast({ msg, undo }); setTimeout(() => setToast((t) => (t?.msg === msg ? null : t)), undo ? 6000 : 3000); };
+
+  const say = useCallback((msg: string, undo?: () => void) => {
+    if (toastTimer.current !== null) clearTimeout(toastTimer.current);
+    setToast({ msg, undo });
+    toastTimer.current = window.setTimeout(() => {
+      toastTimer.current = null;
+      setToast((t) => (t?.msg === msg ? null : t));
+    }, undo ? 6000 : 3000);
+  }, []);
+  useEffect(() => () => { if (toastTimer.current !== null) clearTimeout(toastTimer.current); }, []);
+
+  useEffect(() => {
+    const dlg = lightboxRef.current;
+    if (!dlg) return;
+    if (zoom && !dlg.open) dlg.showModal();
+    else if (!zoom && dlg.open) dlg.close();
+  }, [zoom]);
 
   useEffect(() => { const mq = matchMedia("(max-width: 860px)"); const f = () => { setMobile(mq.matches); if (mq.matches) setCollapsed(true); }; mq.addEventListener("change", f); return () => mq.removeEventListener("change", f); }, []);
-  useEffect(() => { if (usage.month !== monthKey()) setUsage(emptyUsage()); }, [usage.month]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (usage.month !== monthKey()) setUsage(emptyUsage()); }, [usage.month, setUsage]);
   useEffect(() => {
     const selected = MODELS.find((m) => m.id === model);
     if (selected?.min_plan === "plus" && user.plan !== "plus" && user.plan !== "ultra" && !hasKey()) setModel(DEFAULT_MODEL);
@@ -97,30 +114,35 @@ export default function AppPage({ user }: { user: User }) {
       say(`${n} connected folder${n === 1 ? "" : "s"} remembered · use Sync in the files panel to refresh`);
     })();
     return () => { alive = false; };
-  }, []);
+  }, [say]);
   useEffect(() => { document.title = active ? `${active.title} · ϑbsidian` : "ϑbsidian"; }, [active?.title]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { const el = scroller.current; if (el && atBottom) el.scrollTop = el.scrollHeight; }, [active?.messages.length, live, activeId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const newChat = useCallback(() => { setActiveId(null); setPanel(false); setSel(null); setWelcomeKey((k) => k + 1); if (mobile) setCollapsed(true); }, [mobile]);
+  const newChatRef = useRef(newChat); newChatRef.current = newChat;
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); newChat(); }
+      if (mod && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); newChatRef.current(); }
       else if (mod && !e.shiftKey && e.key.toLowerCase() === "b") { e.preventDefault(); setCollapsed((c) => !c); }
-      else if (e.key === "Escape") setZoom(null);
     };
-    addEventListener("keydown", k); return () => removeEventListener("keydown", k);
-  });
+    addEventListener("keydown", k);
+    return () => removeEventListener("keydown", k);
+  }, []);
 
   const patch = useCallback((id: string, fn: (c: Chat) => Chat) => setChats((cs) => cs.map((c) => (c.id === id ? fn(c) : c))), [setChats]);
 
   /* ───── run a reply ───── */
   const run = useCallback(async (chatId: string, history: Msg[]) => {
+    const chat = chatsRef.current.find((c) => c.id === chatId);
+    if (!chat) return;
     const ac = new AbortController(); abort.current = ac; setBusyId(chatId); setAtBottom(true);
-    const chat = chatsRef.current.find((c) => c.id === chatId)!;
     const files: Record<string, AFile> = { ...chat.files };
     const base: Msg = { id: uid(), role: "assistant", blocks: [], text: "", at: Date.now(), model, effort, partial: true };
     setLive({ chatId, msg: base });
     steerQueue.current = [];
     let lastBlocks: Block[] = [];
+    let lastMeta: { cost: number; tokens: { in: number; out: number }; gateway?: string } | undefined;
     const searchHistory = (query: string) => {
       const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
       const hits: string[] = [];
@@ -136,7 +158,11 @@ export default function AppPage({ user }: { user: User }) {
     };
     const ctx = {
       files, memory, model, effort, signal: ac.signal,
-      onUpdate: (blocks: Block[], text: string) => { lastBlocks = blocks; setLive({ chatId, msg: { ...base, blocks, text } }); },
+      onUpdate: (blocks: Block[], text: string, meta?: { cost: number; tokens: { in: number; out: number }; gateway?: string }) => {
+        lastBlocks = blocks;
+        if (meta) lastMeta = meta;
+        setLive({ chatId, msg: { ...base, blocks, text } });
+      },
       onAsk: (qid: string) => new Promise<string>((res) => { waiters.current.set(qid, res); ac.signal.addEventListener("abort", () => res("SKIP"), { once: true }); }),
       drainSteer: () => { const q = [...steerQueue.current]; steerQueue.current = []; return q; },
       onFile: (f: AFile) => {
@@ -148,22 +174,49 @@ export default function AppPage({ user }: { user: User }) {
       onMemoryChange: (next: MemoryNotebook) => setMemory(next),
       searchHistory,
     };
+    const recordUsage = (costVal: number, tokIn: number, tokOut: number, imgs: number) => {
+      if (!costVal && !tokIn && !tokOut && !imgs) return;
+      setUsage((u) => ({
+        ...u,
+        month: monthKey(),
+        spent: u.spent + costVal,
+        messages: u.messages + 1,
+        images: u.images + imgs,
+        tokensIn: (u.tokensIn || 0) + tokIn,
+        tokensOut: (u.tokensOut || 0) + tokOut,
+        daily: { ...u.daily, [dayKey()]: (u.daily[dayKey()] || 0) + costVal },
+        byModel: { ...u.byModel, [model]: (u.byModel[model] || 0) + costVal },
+        byChat: { ...u.byChat, [chatId]: { title: chat.title, cost: (u.byChat[chatId]?.cost || 0) + costVal } },
+      }));
+    };
     let final: Msg;
     try {
       const r = await (hasKey() ? runAgent(history, ctx) : runOffline(history, ctx));
       if (r.failovers && r.failovers.length) say(`Failover: reply routed via ${r.gateway ?? "a fallback gateway"}`);
       final = { ...base, blocks: r.blocks, text: r.text, cost: r.cost, tokens: r.tokens, sources: r.sources, gateway: r.gateway, partial: false };
       const imgs = r.blocks.filter((b) => b.type === "image").length;
-      setUsage((u) => ({ ...u, month: monthKey(), spent: u.spent + r.cost, messages: u.messages + 1, images: u.images + imgs, tokensIn: (u.tokensIn || 0) + r.tokens.in, tokensOut: (u.tokensOut || 0) + r.tokens.out, daily: { ...u.daily, [dayKey()]: (u.daily[dayKey()] || 0) + r.cost }, byModel: { ...u.byModel, [model]: (u.byModel[model] || 0) + r.cost }, byChat: { ...u.byChat, [chatId]: { title: chat.title, cost: (u.byChat[chatId]?.cost || 0) + r.cost } } }));
+      recordUsage(r.cost, r.tokens.in, r.tokens.out, imgs);
     } catch (e) {
       const kept = lastBlocks.map((b) => (b.type === "tool" && b.status === "running" ? { ...b, status: "error" as const } : b.type === "think" ? { ...b, done: true } : b));
-      final = { ...base, blocks: ac.signal.aborted ? kept : [...kept, { type: "error", text: e instanceof Error ? e.message : String(e) }], text: kept.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("\n\n"), partial: false };
+      const partialCost = lastMeta?.cost || 0;
+      const partialTok = lastMeta?.tokens || { in: 0, out: 0 };
+      const imgs = kept.filter((b) => b.type === "image").length;
+      recordUsage(partialCost, partialTok.in, partialTok.out, imgs);
+      final = {
+        ...base,
+        blocks: ac.signal.aborted ? kept : [...kept, { type: "error", text: e instanceof Error ? e.message : String(e) }],
+        text: kept.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("\n\n"),
+        cost: partialCost || undefined,
+        tokens: partialTok.in || partialTok.out ? partialTok : undefined,
+        gateway: lastMeta?.gateway,
+        partial: false,
+      };
     }
     setLive(null); setBusyId(null);
     patch(chatId, (c) => ({ ...c, messages: [...c.messages, final], updated: Date.now(), cost: c.cost + (final.cost || 0) }));
     if (activeRef.current !== chatId) setUnread((s) => new Set(s).add(chatId));
-    if (!ac.signal.aborted && document.hidden && localStorage.getItem("obsidian_notify") === "true" && "Notification" in window && Notification.permission === "granted") new Notification("Reply ready", { body: chat.title });
-  }, [model, effort, memory, patch, setMemory, setUsage]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!ac.signal.aborted && document.hidden && lsGet("obsidian_notify") === "true" && "Notification" in window && Notification.permission === "granted") new Notification("Reply ready", { body: chat.title });
+  }, [chatsRef, model, effort, memory, patch, say, setMemory, setUsage]);
 
   const send = useCallback((text: string, atts: Attachment[]) => {
     if (busyId) return;
@@ -183,7 +236,7 @@ export default function AppPage({ user }: { user: User }) {
     } else { history = [...existing.messages, userMsg]; patch(id!, (c) => ({ ...c, messages: history, files: { ...c.files, ...uploads }, updated: Date.now() })); }
     setPending(undefined); if (mobile) setCollapsed(true);
     run(id!, history);
-  }, [activeId, busyId, left, mobile, patch, run, setChats]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeId, busyId, chatsRef, left, mobile, patch, run, say, setChats, user.verified]);
 
   const redo = (chatId: string, history: Msg[]) => { if (busyId) return; patch(chatId, (c) => ({ ...c, messages: history })); run(chatId, history); };
 
@@ -202,7 +255,12 @@ export default function AppPage({ user }: { user: User }) {
     if (!id) {
       id = uid(); const chat: Chat = { id, title: dir.name, created: Date.now(), updated: Date.now(), messages: [first], files: {}, cost: 0, mount: dir.name };
       setChats((cs) => [chat, ...cs]); setActiveId(id); activeRef.current = id; history = [first];
-    } else { const c = chatsRef.current.find((x) => x.id === id)!; history = [...c.messages, first]; patch(id, (x) => ({ ...x, messages: history, mount: dir.name })); }
+    } else {
+      const c = chatsRef.current.find((x) => x.id === id);
+      if (!c) return;
+      history = [...c.messages, first];
+      patch(id, (x) => ({ ...x, messages: history, mount: dir.name }));
+    }
     mounts.current.set(id, dir); saveHandle(id, dir);
     mergeFolder(id, scan.files);
     if (scan.files.length) { setSel(scan.files[0].path); setPanel(true); }
@@ -218,7 +276,6 @@ export default function AppPage({ user }: { user: User }) {
   };
 
   /* ───── chat list ───── */
-  const newChat = () => { setActiveId(null); setPanel(false); setSel(null); setWelcomeKey((k) => k + 1); if (mobile) setCollapsed(true); };
   const openChat = (id: string) => { setActiveId(id); setPanel(false); setSel(null); setAtBottom(true); setUnread((s) => { const n = new Set(s); n.delete(id); return n; }); if (mobile) setCollapsed(true); };
   const trash = (id: string) => { const c = chatsRef.current.find((x) => x.id === id); if (!c) return; if (busyId === id) abort.current?.abort(); patch(id, (x) => ({ ...x, trashed: Date.now(), pinned: false })); if (activeId === id) newChat(); say(`“${c.title.slice(0, 40)}” moved to Trash`, () => { patch(id, (x) => ({ ...x, trashed: undefined })); say("Chat restored"); }); };
   const restoreChat = (id: string) => { patch(id, (x) => ({ ...x, trashed: undefined })); say("Chat restored"); };
@@ -234,7 +291,7 @@ export default function AppPage({ user }: { user: User }) {
   const busyHere = !!busyId && busyId === activeId;
   const openFile = (p: string) => { setSel(p); setPanel(true); };
   const preview = (code: string, lang: string) => { if (!active) return; const path = lang === "svg" ? "preview.svg" : "preview.html"; patch(active.id, (c) => ({ ...c, files: { ...c.files, [path]: { path, content: code, size: code.length, updated: Date.now() } } })); openFile(path); };
-  const guide = useCallback((t: string) => { steerQueue.current.push(t); say("Sent to ϑbsidian for the next step"); }, []);
+  const guide = useCallback((t: string) => { steerQueue.current.push(t); say("Sent to ϑbsidian for the next step"); }, [say]);
   const answerQuestion = useCallback((qid: string, ans: string) => { const fn = waiters.current.get(qid); if (fn) { waiters.current.delete(qid); fn(ans); } }, []);
   const composer = (welcome: boolean) => <Composer key={welcome ? "w" + welcomeKey : active?.id} onSend={send} onGuide={guide} busy={busyHere} onStop={() => abort.current?.abort()} initial={welcome ? pending : undefined} autoFocus={!mobile}
     dropped={dropped} onDroppedTaken={() => setDropped(null)} model={model} setModel={setModel} effort={effort} setEffort={setEffort} plan={user.plan} onConnectFolder={connectFolder} ctx={ctx} />;
@@ -253,19 +310,29 @@ export default function AppPage({ user }: { user: User }) {
         <Sidebar user={user} chats={visible} current={activeId} collapsed={collapsed} busyId={busyId} unread={unread}
           spendLine={`${money(spent)} of $${budget}`} spendPct={pct} resetsHint={user.verified ? `resets in ${resetIn}d` : "unverified"} usageTitle={`${(usage.tokensIn || 0).toLocaleString()} in · ${(usage.tokensOut || 0).toLocaleString()} out this month`}
           onCollapse={() => setCollapsed(true)} onNew={newChat} onOpen={openChat} onRename={(id, t) => patch(id, (c) => ({ ...c, title: t }))} onTogglePin={(id) => patch(id, (c) => ({ ...c, pinned: !c.pinned }))} onDelete={trash} onReorder={reorder} />
-        {mobile && !collapsed && <button className="scrim" aria-label="Close sidebar" onClick={() => setCollapsed(true)} />}
+        {mobile && !collapsed && <button type="button" className="scrim" aria-label="Close sidebar" onClick={() => setCollapsed(true)} />}
         <main className="chat-main"
           onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDropping(true); } }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropping(false); }}
           onDrop={(e) => { if (!e.dataTransfer.files.length) return; e.preventDefault(); setDropping(false); if (busyId) say("Attachments can be sent once the reply finishes."); else setDropped([...e.dataTransfer.files]); }}>
           <header className="chat-top">
             <div className="ct-left">
-              {collapsed && <><button className="ibtn" title="Open sidebar (⌘B)" aria-label="Open sidebar" onClick={() => setCollapsed(false)}><Icon n="panelLeft" /></button> <button className="ibtn" title="New chat (⌘⇧O)" aria-label="New chat" onClick={newChat}><Icon n="messageSquarePlus" /></button></>}
+              {collapsed && <><button type="button" className="ibtn" title="Open sidebar (⌘B)" aria-label="Open sidebar" onClick={() => setCollapsed(false)}><Icon n="panelLeft" /></button> <button type="button" className="ibtn" title="New chat (⌘⇧O)" aria-label="New chat" onClick={newChat}><Icon n="messageSquarePlus" /></button></>}
               {active && <div className="ct-title">{active.title}</div>}
               {active?.trashed && <span className="ct-badge"><Icon n="trash2" />In Trash</span>}
-              {active?.mount && <button type="button" className="ct-device" title={`mounts/${active.mount}/`}><i className="dot" /><Icon n="laptop" /><span className="ct-dev-name">Connected folder</span> <span className="ct-dev-dir">{active.mount}</span></button>}
+              {active?.mount && (
+                <button
+                  type="button"
+                  className="ct-device"
+                  title={`Open files for mounts/${active.mount}/`}
+                  aria-label={`Open connected folder ${active.mount}`}
+                  onClick={() => { if (!sel && fileCount) setSel(Object.keys(files)[0]); setPanel(true); }}
+                >
+                  <i className="dot" /><Icon n="laptop" /><span className="ct-dev-name">Connected folder</span> <span className="ct-dev-dir">{active.mount}</span>
+                </button>
+              )}
             </div>
             <div className="ct-right">
-              {active && fileCount > 0 && <button className={cx("ibtn", { on: panel })} title="Workspace files" aria-label="Workspace files" onClick={() => setPanel(!panel)}><Icon n="panelRight" /></button>}
+              {active && fileCount > 0 && <button type="button" className={cx("ibtn", { on: panel })} title="Workspace files" aria-label="Workspace files" aria-pressed={panel} onClick={() => setPanel(!panel)}><Icon n="panelRight" /></button>}
             </div>
           </header>
 
@@ -276,26 +343,26 @@ export default function AppPage({ user }: { user: User }) {
                 <h1 className="welcome-title">{hello}</h1>
                 {!user.verified && <div className="welcome-verify">Unverified accounts get {FREE_UNVERIFIED.max_chats} chat and {FREE_UNVERIFIED.max_messages} messages until you <button type="button" onClick={() => navigate("/verify")}>verify your email</button>.</div>}
                 <div className="welcome-composer">{composer(true)}</div>
-                <div className="starters">{starters.map((s) => <button key={s.text} className="starter" onClick={() => send(s.text, [])}><span className="starter-icon"><Icon n={STARTER_ICONS[s.cat] || "sparkles"} /></span> <span>{s.text}</span></button>)}</div>
-                {!hasKey() && <div className="welcome-version"><span className="clone-note">Demo mode: replies are scripted. <a href="#/account" style={{ textDecoration: "underline" }} onClick={(e) => { e.preventDefault(); sessionStorage.setItem("obsidian_section", "provider"); navigate("/account"); }}>Add an OpenRouter key</a> for real models and tools.</span></div>}
+                <div className="starters">{starters.map((s) => <button key={s.text} type="button" className="starter" onClick={() => send(s.text, [])}><span className="starter-icon"><Icon n={STARTER_ICONS[s.cat] || "sparkles"} /></span> <span>{s.text}</span></button>)}</div>
+                {!hasKey() && <div className="welcome-version"><span className="clone-note">Demo mode: replies are scripted. <a href="#/account" style={{ textDecoration: "underline" }} onClick={(e) => { e.preventDefault(); ssSet("obsidian_section", "provider"); navigate("/account"); }}>Add an OpenRouter, Kilo Gateway, or OVHcloud key</a> for real models and tools.</span></div>}
               </div>
             </section>
           ) : (<>
             <div className="chat-scroll" ref={scroller} onScroll={(e) => { const el = e.currentTarget; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 80); }}>
               <div className="chat-col">
-                {readOnly && <div className="trash-banner"><span className="tb-icon"><Icon n="trash2" /></span> <div className="tb-text"><strong>This chat is in the Trash.</strong><span>Restore it to keep chatting. Files and messages are read-only.</span></div> <button className="btn btn-primary tb-btn" onClick={() => restoreChat(active.id)}><Icon n="undo2" />Restore</button></div>}
+                {readOnly && <div className="trash-banner"><span className="tb-icon"><Icon n="trash2" /></span> <div className="tb-text"><strong>This chat is in the Trash.</strong><span>Restore it to keep chatting. Files and messages are read-only.</span></div> <button type="button" className="btn btn-primary tb-btn" onClick={() => restoreChat(active.id)}><Icon n="undo2" />Restore</button></div>}
                 {active.messages.map((m, i) => m.role === "user"
-                  ? <UserMessage key={m.id} m={m} onZoom={setZoom} onEdit={!busyId && !readOnly ? (t) => redo(active.id, [...active.messages.slice(0, i), { ...m, text: t }]) : undefined} />
+                  ? <UserMessage key={m.id} m={m} files={files} onOpen={openFile} onZoom={setZoom} onEdit={!busyId && !readOnly ? (t) => redo(active.id, [...active.messages.slice(0, i), { ...m, text: t }]) : undefined} />
                   : <AiMessage key={m.id} m={m} files={files} onOpen={openFile} onZoom={setZoom} onPreview={preview} onRegenerate={!busyId && !readOnly ? () => redo(active.id, active.messages.slice(0, i)) : undefined} />)}
                 {live && live.chatId === active.id && <AiMessage m={live.msg} live files={files} onOpen={openFile} onZoom={setZoom} onAnswer={answerQuestion} />}
                 {!busyHere && !readOnly && active.messages[active.messages.length - 1]?.role === "user" && left > 0 && (
                   <div className="msg-actions always"><div className="error-box" role="alert"><span className="error-icon"><Icon n="alertTriangle" /></span> <span className="error-text">This message didn't get a reply.</span> <button className="error-retry" type="button" onClick={() => run(active.id, active.messages)}><Icon n="rotateCw" /><span>Retry</span></button></div></div>)}
-                {left <= 0 && <div className="trash-banner verify-banner"><span className="tb-icon"><Icon n="mail" /></span> <div className="tb-text"><strong>Verify your email to keep chatting.</strong> <span>Unverified accounts get {FREE_UNVERIFIED.max_chats} chat and {FREE_UNVERIFIED.max_messages} messages. We sent a link to {user.email}.</span></div> <button className="btn btn-primary tb-btn" onClick={() => navigate("/verify")}>Verify now</button></div>}
+                {left <= 0 && <div className="trash-banner verify-banner"><span className="tb-icon"><Icon n="mail" /></span> <div className="tb-text"><strong>Verify your email to keep chatting.</strong> <span>Unverified accounts get {FREE_UNVERIFIED.max_chats} chat and {FREE_UNVERIFIED.max_messages} messages. We sent a link to {user.email}.</span></div> <button type="button" className="btn btn-primary tb-btn" onClick={() => navigate("/verify")}>Verify now</button></div>}
                 <div className="chat-end" />
               </div>
             </div>
             <div className="dock">
-              {!atBottom && <button className="to-bottom" aria-label="Scroll to bottom" onClick={() => { setAtBottom(true); scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" }); }}><Icon n="arrowDown" /></button>}
+              {!atBottom && <button type="button" className="to-bottom" aria-label="Scroll to bottom" onClick={() => { setAtBottom(true); scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" }); }}><Icon n="arrowDown" /></button>}
               {!readOnly && composer(false)}
               {!readOnly && !user.verified && left > 0
                 ? <div className="dock-hint verify-hint"><strong>{left} message{left === 1 ? "" : "s"} left</strong> until you verify your email · <button type="button" onClick={() => navigate("/verify")}>verify now</button></div>
@@ -305,8 +372,24 @@ export default function AppPage({ user }: { user: User }) {
         </main>
         {panel && active && <FilePanel files={files} selected={sel} onSelect={setSel} onClose={() => setPanel(false)} onResize={setPanelW} mobile={mobile} mountName={active.mount} onSync={active.mount ? syncFolder : undefined} syncing={syncing} />}
         {dropping && <div className="drop-overlay" aria-hidden="true"><div className="drop-card"><span className="drop-icon"><Icon n="paperclip" /></span> <div><strong>Drop files to attach</strong><small>Images, PDFs, docs, spreadsheets, code…</small></div></div></div>}
-        {(toast || storageError) && <div className="toast" role="status"><span>{storageError || toast?.msg}</span> {toast?.undo && !storageError && <button onClick={() => { toast.undo!(); }}>Undo</button>}</div>}
-        {zoom && <button className="lightbox" aria-label="Close preview" onClick={() => setZoom(null)}><img alt="Attachment preview" src={zoom} /></button>}
+        {(toast || storageError) && (
+          <div className="toast" role={storageError ? "alert" : "status"}>
+            <span>{storageError || toast?.msg}</span>
+            {toast?.undo && !storageError && <button type="button" onClick={() => { toast.undo!(); }}>Undo</button>}
+            {storageError && <button type="button" className="toast-close" aria-label="Dismiss storage warning" onClick={clearError}>Dismiss</button>}
+          </div>
+        )}
+        <dialog
+          ref={lightboxRef}
+          className="lightbox"
+          closedby="any"
+          aria-label="Image preview"
+          onClose={() => setZoom(null)}
+          onClick={(e) => { if (e.target === e.currentTarget) setZoom(null); }}
+        >
+          <button type="button" className="lightbox-close" aria-label="Close preview" onClick={() => setZoom(null)}><Icon n="x" /></button>
+          {zoom && <img alt="Attachment preview" src={zoom} onClick={() => setZoom(null)} />}
+        </dialog>
       </div>
     </>
   );

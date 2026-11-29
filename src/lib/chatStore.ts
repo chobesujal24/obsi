@@ -15,13 +15,14 @@ export function useChatStore(key: string) {
       let saved = await idbGet<Chat[]>(key);
       if (!saved) {
         // Migrate chats written before the IndexedDB implementation.
-        const old = localStorage.getItem(key);
+        let old: string | null = null;
+        try { old = localStorage.getItem(key); } catch { /* storage blocked */ }
         if (old) {
           try {
             const parsed = JSON.parse(old) as Chat[];
             if (Array.isArray(parsed)) {
               await idbPut(key, parsed);
-              localStorage.removeItem(key);
+              try { localStorage.removeItem(key); } catch { /* ignore */ }
               saved = parsed;
             }
           } catch { /* leave legacy data intact on failure */ }
@@ -42,5 +43,7 @@ export function useChatStore(key: string) {
     void idbPut(key, updated).then(() => setError(""), () => setError("Could not save chats. Check available browser storage."));
   }, [key]);
 
-  return { chats, setChats, loaded, error, current };
+  const clearError = useCallback(() => setError(""), []);
+
+  return { chats, setChats, loaded, error, clearError, current };
 }

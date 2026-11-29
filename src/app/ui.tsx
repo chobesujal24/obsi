@@ -10,6 +10,22 @@ export const money = (n: number) => "$" + (n >= 1 ? n.toFixed(2) : n >= 0.01 ? n
 export const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 export const extOf = (p: string) => (p.includes(".") ? p.split(".").pop()!.toLowerCase() : "");
 
+/* Strict URL validator for links, markdown, avatars, and downloads. */
+export function safeUrl(raw: string, kind: "link" | "image" = "link"): string | null {
+  const s = String(raw || "").trim();
+  if (!s || /[\u0000-\u0020\u007f"'<>\\]/.test(s)) return null;
+  if (kind === "link" && /^#[A-Za-z0-9_.:-]*$/.test(s)) return s;
+  if (kind === "image" && /^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(s)) return s;
+  try {
+    const u = new URL(s);
+    if (u.protocol === "https:" || u.protocol === "http:") return u.href;
+    if (kind === "link" && u.protocol === "mailto:" && !/[<>"']/.test(u.href)) return u.href;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /* lucide icons, the same set the original app uses */
 export function LogoMark({ size = 30, className = "logo-mark" }: { size?: number; className?: string }) {
   const id = useId().replace(/[^a-zA-Z0-9]/g, "");
@@ -17,7 +33,7 @@ export function LogoMark({ size = 30, className = "logo-mark" }: { size?: number
   return <span className={className} style={{ background: "transparent" }} dangerouslySetInnerHTML={{ __html: svg }} />;
 }
 export function Icon({ n, size = 24 }: { n: string; size?: number }) {
-  return <svg className="lucide" xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" dangerouslySetInnerHTML={{ __html: ICONS[n] || "" }} />;
+  return <svg className="lucide" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" dangerouslySetInnerHTML={{ __html: ICONS[n] || "" }} />;
 }
 export function fileIcon(path: string): string {
   const e = extOf(path);
@@ -31,18 +47,26 @@ export function fileIcon(path: string): string {
   return "file";
 }
 export function Avatar({ user, size = 30 }: { user: Pick<User, "avatar_url" | "username" | "email">; size?: number }) {
-  if (user.avatar_url) return <img className="avatar" src={user.avatar_url} alt="" width={size} height={size} style={{ width: size, height: size, borderRadius: "50%", objectFit: "cover", flexShrink: 0 }} />;
+  const safeAvatar = user.avatar_url ? safeUrl(user.avatar_url, "image") : null;
+  if (safeAvatar) return <img className="avatar" src={safeAvatar} alt="" width={size} height={size} style={{ width: size, height: size, borderRadius: "50%", objectFit: "cover", flexShrink: 0 }} />;
   return <span className="avatar" aria-hidden="true" style={{ width: size, height: size, borderRadius: "50%", display: "grid", placeItems: "center", flexShrink: 0, background: "var(--accent)", color: "var(--on-primary, var(--bg))", font: `600 ${Math.round(size * 0.42)}px/1 var(--display)` }}>{(user.username || user.email || "?").slice(0, 1).toUpperCase()}</span>;
 }
 
 /* ───────── markdown → the original's .md markup (incl. its code-block chrome) ───────── */
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const esc = (s: string) =>
+  s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
 const KW = "const|let|var|function|return|if|else|for|while|import|from|export|default|class|new|async|await|def|lambda|try|except|finally|catch|throw|with|as|in|not|and|or|is|elif|pass|raise|yield|type|interface|extends|implements|public|private|static|void|switch|case|break|continue|do|of|typeof|struct|fn|use|pub|impl|match|select|where|insert|update|delete|create|table";
 const LIT = "None|True|False|null|undefined|true|false|this|self|NaN";
 function hl(code: string, lang: string): string {
   if (["", "text", "txt", "plaintext", "output", "console"].includes(lang)) return esc(code);
   if (["html", "xml", "svg", "vue"].includes(lang))
-    return esc(code).replace(/(&lt;!--[\s\S]*?--&gt;)|(&lt;\/?)([\w:-]+)|("(?:[^"\n])*")/g, (m, c, lt, name, str) => (c ? `<span class="hljs-comment">${m}</span>` : str ? `<span class="hljs-string">${m}</span>` : `${lt}<span class="hljs-name">${name}</span>`));
+    return esc(code).replace(/(&lt;!--[\s\S]*?--&gt;)|(&lt;\/?)([\w:-]+)|(&quot;(?:[^&\n]|&(?!quot;))*&quot;)/g, (m, c, lt, name, str) => (c ? `<span class="hljs-comment">${m}</span>` : str ? `<span class="hljs-string">${m}</span>` : `${lt}<span class="hljs-name">${name}</span>`));
   const hash = ["py", "python", "sh", "bash", "zsh", "shell", "yaml", "yml", "toml", "rb", "ruby", "r", "dockerfile", "makefile", "ini"].includes(lang);
   const re = new RegExp(`(${hash ? "#[^\\n]*" : "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/"})|("(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|\`(?:\\\\.|[^\`\\\\])*\`)|\\b(\\d+(?:\\.\\d+)?)\\b|\\b(${KW})\\b|\\b(${LIT})\\b|\\b([A-Za-z_]\\w*)(?=\\()`, "g");
   let out = "", last = 0, m: RegExpExecArray | null;
@@ -53,15 +77,33 @@ function hl(code: string, lang: string): string {
   }
   return out + esc(code.slice(last));
 }
+function formatPlainInline(s: string): string {
+  return esc(s)
+    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/__([^_\n]+)__/g, "<strong>$1</strong>")
+    .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>")
+    .replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+}
 function inline(s: string): string {
-  const codes: string[] = [];
-  let t = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(`<code>${esc(c)}</code>`); return `\u0000${codes.length - 1}\u0000`; });
-  t = esc(t)
-    .replace(/!\[([^\]]*)\]\(((?:https?:|data:image)[^)\s]+)\)/g, '<img src="$2" alt="$1" loading="lazy"/>')
-    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>").replace(/__([^_\n]+)__/g, "<strong>$1</strong>")
-    .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>").replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
-  return t.replace(/\u0000(\d+)\u0000/g, (_, i) => codes[+i]);
+  const tokens: string[] = [];
+  const stash = (html: string) => {
+    tokens.push(html);
+    return `\u0000${tokens.length - 1}\u0000`;
+  };
+  let t = s.replace(/`([^`\n]+)`/g, (_, c) => stash(`<code>${esc(c)}</code>`));
+  t = t.replace(/!\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, alt, rawUrl) => {
+    const u = safeUrl(rawUrl, "image");
+    return u ? stash(`<img src="${esc(u)}" alt="${esc(alt)}" loading="lazy"/>`) : esc(alt);
+  });
+  t = t.replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, label, rawUrl) => {
+    const u = safeUrl(rawUrl, "link");
+    const safeLabel = formatPlainInline(label).replace(/\u0000(\d+)\u0000/g, (__, i) => tokens[+i] || "");
+    if (!u) return safeLabel;
+    const extAttrs = u.startsWith("#") ? "" : ' target="_blank" rel="noopener noreferrer"';
+    return stash(`<a href="${esc(u)}"${extAttrs}>${safeLabel}</a>`);
+  });
+  t = formatPlainInline(t);
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i) => tokens[+i] || "");
 }
 export function codeBlockHtml(code: string, lang: string): string {
   const previewable = ["html", "svg"].includes(lang);

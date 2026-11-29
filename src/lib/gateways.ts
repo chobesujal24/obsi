@@ -98,7 +98,7 @@ export interface Candidate {
 export function gatewayHasAuth(id: GatewayId, p: GatewayKeys): boolean {
   if (id === "openrouter") return !!p.key?.trim();
   if (id === "kilo") return !!p.kiloKey?.trim();
-  return p.ovhAnon !== false || !!p.ovhKey?.trim();
+  return !!p.ovhAnon || !!p.ovhKey?.trim();
 }
 
 export function chainFor(_modelId: string, p: GatewayKeys): GatewayId[] {

@@ -1,6 +1,6 @@
 import { MODELS, EFFORTS } from "./content";
-import { getCustomThemes, getProvider, getThemeId, saveCustomTheme } from "./store";
-import { runJavaScript, runPython } from "./sandbox";
+import { getCustomThemes, getProvider, getThemeId, saveCustomTheme, sanitizeCssVarName, sanitizeCssVarValue, sanitizeTheme } from "./store";
+import { runJavaScript, runPython, sanitizeWorkspacePath } from "./sandbox";
 import { buildDocxBase64, buildPptxBase64, buildXlsxBase64, type DocSpec, type SheetSpec, type SlideSpec } from "./office";
 import {
   deleteMemoryEntry,
@@ -42,7 +42,7 @@ export interface Ctx {
   memory: MemoryNotebook;
   model: string; effort: string;
   signal: AbortSignal;
-  onUpdate: (blocks: Block[], partialText: string) => void;
+  onUpdate: (blocks: Block[], partialText: string, meta?: { cost: number; tokens: { in: number; out: number }; gateway?: GatewayId }) => void;
   onFile: (f: AFile) => void;
   onMemoryChange: (next: MemoryNotebook) => void;
   searchHistory?: (query: string) => string;
@@ -135,23 +135,39 @@ const ICONS: Record<string, string> = {
 };
 export const toolIcon = (n: string) => ICONS[n] || "wrench";
 
+const encodeQuery = (s: string) =>
+  encodeURIComponent(s).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+
 async function jina(url: string, signal: AbortSignal) {
-  const r = await fetch("https://r.jina.ai/" + url, { signal });
-  if (!r.ok) throw new Error(`Fetch failed (${r.status})`);
-  return await r.text();
+  let parsed: URL;
+  try { parsed = new URL(url.trim()); } catch { throw new Error("Invalid URL."); }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Only http:// and https:// URLs are supported.");
+  }
+  const r = await fetch("https://r.jina.ai/", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url: parsed.href }),
+    signal,
+  });
+  if (r.ok) return await r.text();
+  const g = await fetch("https://r.jina.ai/" + parsed.href, { signal });
+  if (!g.ok) throw new Error(`Fetch failed (${g.status})`);
+  return await g.text();
 }
 function cleanResultUrl(raw: string): string {
   try {
     const u = new URL(raw);
     if (u.hostname.includes("duckduckgo.com")) {
       const target = u.searchParams.get("uddg");
-      if (target) return decodeURIComponent(target);
+      if (target && /^https?:\/\//i.test(target)) return target;
     }
     if (u.hostname.endsWith("bing.com") && u.pathname.startsWith("/ck/")) {
       const packed = u.searchParams.get("u");
       if (packed?.startsWith("a1")) {
         const b64 = packed.slice(2).replace(/-/g, "+").replace(/_/g, "/");
-        return atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+        const decoded = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+        if (/^https?:\/\//i.test(decoded)) return decoded;
       }
     }
   } catch { /* keep the original */ }
@@ -159,12 +175,13 @@ function cleanResultUrl(raw: string): string {
 }
 export async function webSearch(q: string, signal: AbortSignal): Promise<{ title: string; url: string; snippet: string }[]> {
   const engines = [
-    "https://www.bing.com/search?q=",
-    "https://html.duckduckgo.com/html/?q=",
+    { base: "https://html.duckduckgo.com/html/?q=", query: q },
+    // Bing via r.jina.ai can mis-handle apostrophes in queries; normalize as fallback
+    { base: "https://www.bing.com/search?q=", query: q.replace(/'/g, "") },
   ];
-  for (const base of engines) {
+  for (const eng of engines) {
     try {
-      const md = await jina(base + encodeURIComponent(q), signal);
+      const md = await jina(eng.base + encodeQuery(eng.query), signal);
       if (/complete the following challenge|Verifying you're not a bot|unusual traffic/i.test(md)) continue;
       const out: { title: string; url: string; snippet: string }[] = [];
       const seen = new Set<string>();
@@ -172,17 +189,27 @@ export async function webSearch(q: string, signal: AbortSignal): Promise<{ title
       let m: RegExpExecArray | null;
       while ((m = re.exec(md)) && out.length < 8) {
         const url = cleanResultUrl(m[2]);
-        if (!/^https?:\/\//.test(url) || /(?:duckduckgo|bing)\.com\/(?:search|ck|images|videos)/.test(url) || seen.has(url)) continue;
+        if (!/^https?:\/\//.test(url) || /(?:duckduckgo|bing)\.com\/(?:search|ck|images|videos|l\/)/.test(url) || seen.has(url)) continue;
         const title = m[1].replace(/[*_]/g, "").trim();
         if (!title || /^(image \d+|read more)$/i.test(title)) continue;
         seen.add(url);
         const rest = md.slice(m.index + m[0].length);
-        const nextHeading = rest.search(/\n\s*(?:\d+\.\s*)?##\s+\[/);
-        const after = rest.slice(0, nextHeading >= 0 ? nextHeading : 700)
+        const nextStop = rest.search(/\n\s*(?:\d+\.\s*(?:\[[^\]]*\]\(https?:\/\/|##\s+\[)|##\s+\[)/);
+        const rawBlock = rest.slice(0, nextStop >= 0 ? nextStop : 700)
           .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-          .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-          .replace(/[#*>_|]/g, " ").replace(/\s+/g, " ").trim();
-        out.push({ title, url, snippet: after.slice(0, 220) });
+          .replace(/\[Read more\]\([^)]*\)/gi, "")
+          .replace(/\[([^\]]*)\]\([^)]*\)/g, (_, lbl) => lbl)
+          .replace(/\*+/g, " ")
+          .replace(/[#*>_|]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        let host = "";
+        try { host = new URL(url).hostname.replace(/^www\./, ""); } catch { /* ignore */ }
+        const cleanSnippet = (host && rawBlock.toLowerCase().startsWith(host.toLowerCase())
+          ? rawBlock.replace(/^\S+\s*/, "")
+          : rawBlock
+        ).replace(/(?:…|\.{3})\s*Read more\s*$/i, "").trim();
+        out.push({ title, url, snippet: cleanSnippet.slice(0, 220) });
       }
       if (out.length) return out;
     } catch (e) {
@@ -193,6 +220,13 @@ export async function webSearch(q: string, signal: AbortSignal): Promise<{ title
 }
 export function imageUrl(prompt: string, w = 1024, h = 1024, model = "flux") {
   return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${w}&height=${h}&model=${model}&nologo=true&seed=${Math.floor(Math.random() * 1e6)}`;
+}
+
+function safeToolPath(raw: unknown, fallback: string): string {
+  const candidate = String(raw || fallback).trim() || fallback;
+  const safe = sanitizeWorkspacePath(candidate.replace(/^\.?\//, ""));
+  if (!safe) throw new Error(`Invalid file path: ${candidate}`);
+  return safe;
 }
 
 async function execTool(name: string, args: Record<string, unknown>, ctx: Ctx, blocks: Block[], block: Extract<Block, { type: "tool" }>, push: () => void): Promise<string> {
@@ -217,14 +251,14 @@ async function execTool(name: string, args: Record<string, unknown>, ctx: Ctx, b
       return content;
     }
     case "write_file": {
-      const path = String(args.path || "file.txt").replace(/^\.?\//, "");
+      const path = safeToolPath(args.path, "file.txt");
       const content = String(args.content ?? "");
       const f: AFile = { path, content, size: new Blob([content]).size, updated: Date.now() };
       ctx.files[f.path] = f; ctx.onFile(f); block.files = [f.path]; block.detail = `${(f.size / 1024).toFixed(1)} KB`;
       return `Saved ${f.path} (${f.size} bytes).`;
     }
     case "read_file": {
-      const p = String(args.path || "");
+      const p = safeToolPath(args.path, "");
       const f = ctx.files[p];
       if (!f) return `No such file: ${p}. Files: ${Object.keys(ctx.files).join(", ") || "(none)"}`;
       const out = f.content ?? `(binary file, ${f.size} bytes)`;
@@ -234,7 +268,7 @@ async function execTool(name: string, args: Record<string, unknown>, ctx: Ctx, b
     case "list_files":
       return Object.values(ctx.files).map((f) => `${f.path} (${f.size} B)`).join("\n") || "(no files)";
     case "create_presentation": {
-      const filename = String(args.filename || "deck.pptx").replace(/[^\w./-]/g, "_");
+      const filename = safeToolPath(String(args.filename || "deck.pptx").replace(/[^\w./-]/g, "_"), "deck.pptx");
       const path = filename.endsWith(".pptx") ? filename : filename + ".pptx";
       const title = String(args.title || "Presentation");
       const slides = (args.slides as SlideSpec[]) || [];
@@ -244,7 +278,7 @@ async function execTool(name: string, args: Record<string, unknown>, ctx: Ctx, b
       return `Created ${path} with ${slides.length} slides (${(size / 1024).toFixed(1)} KB).`;
     }
     case "create_spreadsheet": {
-      const filename = String(args.filename || "workbook.xlsx").replace(/[^\w./-]/g, "_");
+      const filename = safeToolPath(String(args.filename || "workbook.xlsx").replace(/[^\w./-]/g, "_"), "workbook.xlsx");
       const path = filename.endsWith(".xlsx") ? filename : filename + ".xlsx";
       const sheets = (args.sheets as SheetSpec[]) || [];
       const { base64, size, summary } = buildXlsxBase64(sheets);
@@ -253,7 +287,7 @@ async function execTool(name: string, args: Record<string, unknown>, ctx: Ctx, b
       return `Created ${path} (${summary}, ${(size / 1024).toFixed(1)} KB).`;
     }
     case "create_document": {
-      const filename = String(args.filename || "document.docx").replace(/[^\w./-]/g, "_");
+      const filename = safeToolPath(String(args.filename || "document.docx").replace(/[^\w./-]/g, "_"), "document.docx");
       const path = filename.endsWith(".docx") ? filename : filename + ".docx";
       const docSpec: DocSpec = { title: String(args.title || "Document"), subtitle: args.subtitle ? String(args.subtitle) : undefined, sections: (args.sections as DocSpec["sections"]) || [] };
       const { base64, size } = await buildDocxBase64(docSpec);
@@ -270,11 +304,13 @@ async function execTool(name: string, args: Record<string, unknown>, ctx: Ctx, b
       const r = await runPython(String(args.code || ""), textFiles(), binFiles(), (s) => { block.detail = s; push(); });
       block.output = r.output; block.detail = `${(r.ms / 1000).toFixed(1)} s`; block.status = r.ok ? "done" : "error";
       const created: string[] = [];
-      for (const [p, c] of Object.entries(r.files || {})) {
+      for (const [rawP, c] of Object.entries(r.files || {})) {
+        const p = sanitizeWorkspacePath(rawP); if (!p) continue;
         const f: AFile = { path: p, content: c, size: new Blob([c]).size, updated: Date.now() };
         ctx.files[p] = f; ctx.onFile(f); created.push(p);
       }
-      for (const [p, b64] of Object.entries(r.binaryFiles || {})) {
+      for (const [rawP, b64] of Object.entries(r.binaryFiles || {})) {
+        const p = sanitizeWorkspacePath(rawP); if (!p) continue;
         const isImg = /\.(png|jpe?g|gif|webp)$/i.test(p);
         const ext = extOf(p);
         const url = isImg ? `data:image/${ext === "jpg" ? "jpeg" : ext};base64,${b64}` : undefined;
@@ -296,22 +332,73 @@ async function execTool(name: string, args: Record<string, unknown>, ctx: Ctx, b
       return t.slice(0, 20000);
     }
     case "generate_image": {
+      if (ctx.signal.aborted) throw new Error("Stopped.");
       const w = Number(args.width) || 1024, h = Number(args.height) || 1024;
       const prompt = String(args.prompt || "");
       const url = imageUrl(prompt, w, h, getProvider().imageModel || "flux");
-      const path = String(args.filename || `image-${uid()}.png`).replace(/[^\w.-]/g, "_");
-      await new Promise<void>((res, rej) => { const im = new Image(); im.onload = () => res(); im.onerror = () => rej(new Error("Image generation failed")); im.src = url; });
+      const path = safeToolPath(String(args.filename || `image-${uid()}.png`).replace(/[^\w.-]/g, "_"), `image-${uid()}.png`);
+      await new Promise<void>((res, rej) => {
+        const im = new Image();
+        let settled = false;
+        const cleanup = () => {
+          clearTimeout(timer);
+          ctx.signal.removeEventListener("abort", onAbort);
+          im.onload = null;
+          im.onerror = null;
+        };
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          im.src = "";
+          rej(new Error("Stopped."));
+        };
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          im.src = "";
+          rej(new Error("Image generation timed out."));
+        }, 45_000);
+        ctx.signal.addEventListener("abort", onAbort, { once: true });
+        im.onload = () => { if (!settled) { settled = true; cleanup(); res(); } };
+        im.onerror = () => { if (!settled) { settled = true; cleanup(); rej(new Error("Image generation failed")); } };
+        im.src = url;
+      });
       const f: AFile = { path, url, size: 0, updated: Date.now() }; ctx.files[path] = f; ctx.onFile(f); block.files = [path]; block.detail = `${w}×${h}`;
       return `Image saved as ${path}. It is shown to the user.`;
     }
     case "create_theme": {
-      const raw = args.vars; const vars = (typeof raw === "string" ? JSON.parse(raw) : raw) as Record<string, string>;
-      saveCustomTheme({ id: "t-" + uid(), name: String(args.name || "My theme"), scheme: args.scheme === "light" ? "light" : "dark", vars, fonts: args.font_import ? [String(args.font_import)] : [] });
-      block.detail = String(args.scheme || "dark"); return "Theme created and applied. The user can edit or delete it in Settings → Appearance.";
+      let rawVars: unknown = args.vars;
+      if (typeof rawVars === "string") {
+        try { rawVars = JSON.parse(rawVars); } catch {
+          block.status = "error"; block.output = "Invalid theme vars JSON."; return block.output;
+        }
+      }
+      if (!rawVars || typeof rawVars !== "object" || Array.isArray(rawVars)) {
+        block.status = "error"; block.output = "Theme `vars` must be a plain object mapping CSS custom property names to values."; return block.output;
+      }
+      const { theme, rejected } = sanitizeTheme({
+        id: "t-" + uid(),
+        name: String(args.name || "My theme"),
+        scheme: args.scheme === "light" ? "light" : "dark",
+        vars: rawVars as Record<string, string>,
+        fonts: args.font_import ? [String(args.font_import)] : [],
+      });
+      if (!Object.keys(theme.vars).length && rejected.length) {
+        block.status = "error"; block.output = `No valid CSS custom properties were provided (rejected: ${rejected.join(", ")}).`; return block.output;
+      }
+      saveCustomTheme(theme);
+      block.detail = String(args.scheme || "dark");
+      return rejected.length
+        ? `Theme created and applied (ignored disallowed entries: ${rejected.join(", ")}). The user can edit or delete it in Settings → Appearance.`
+        : "Theme created and applied. The user can edit or delete it in Settings → Appearance.";
     }
     case "theme_edit": {
-      const token = String(args.token || "").trim();
-      const val = String(args.value || "").trim();
+      const token = sanitizeCssVarName(String(args.token || ""));
+      if (!token) { block.status = "error"; block.output = "Invalid CSS custom property name (expected --name)."; return block.output; }
+      const val = sanitizeCssVarValue(token, String(args.value || ""));
+      if (!val) { block.status = "error"; block.output = `Rejected unsafe or invalid CSS value for ${token}.`; return block.output; }
       const active = getCustomThemes().find((t) => t.id === getThemeId());
       if (!active) { block.status = "error"; block.output = "Create a custom theme first before editing individual tokens."; return block.output; }
       const prev = active.vars[token] || "";
@@ -442,7 +529,13 @@ async function requestCompletion(ctx: Ctx, cand: Candidate, body: Record<string,
         body: JSON.stringify(body),
       });
       if (res.ok || !TRANSIENT.has(res.status)) return res;
-      retryAfter = Number(res.headers.get("Retry-After") || 0) * 1_000;
+      const raHeader = res.headers.get("Retry-After")?.trim() || "";
+      if (/^\d+$/.test(raHeader)) {
+        retryAfter = Number(raHeader) * 1_000;
+      } else if (raHeader) {
+        const ts = Date.parse(raHeader);
+        retryAfter = Number.isFinite(ts) ? Math.max(0, ts - Date.now()) : 0;
+      }
       await res.text().catch(() => "");
       lastErr = new Error(`${gateway.short} returned ${res.status}.`);
     } catch (e) {
@@ -454,7 +547,8 @@ async function requestCompletion(ctx: Ctx, cand: Candidate, body: Record<string,
       clearTimeout(timer);
       ctx.signal.removeEventListener("abort", forwardAbort);
     }
-    if (attempt < maxAttempts - 1) await sleep(Math.min(8_000, Math.max(retryAfter, 500 * (attempt + 1) + Math.random() * 250)));
+    const waitMs = Number.isFinite(retryAfter) ? retryAfter : 0;
+    if (attempt < maxAttempts - 1) await sleep(Math.min(8_000, Math.max(waitMs, 500 * (attempt + 1) + Math.random() * 250)));
   }
   throw lastErr || new Error(`${gateway.short} is unavailable.`);
 }
@@ -482,17 +576,28 @@ export async function runAgent(history: Msg[], ctx: Ctx): Promise<Result> {
   history = compactHistory(history, liveInfo?.context || model.window);
   const effort = EFFORTS.find((e) => e.id === ctx.effort) || EFFORTS[1];
 
-  const msgs: ORMsg[] = [{ role: "system", content: systemPrompt(ctx) }];
-  for (const m of history.slice(-30)) {
-    if (m.role === "user") {
-      const parts: unknown[] = [{ type: "text", text: m.text }];
-      for (const a of m.attachments || []) {
-        if (a.type.startsWith("image/")) parts.push({ type: "image_url", image_url: { url: a.data } });
-        else parts.push({ type: "text", text: `\n[Attached file ${a.name}]\n${a.data.slice(0, 30000)}` });
-      }
-      msgs.push({ role: "user", content: parts });
-    } else if (m.text) msgs.push({ role: "assistant", content: m.text });
-  }
+  const recent = history.length > 30 && history[0]?.id === "compaction"
+    ? [history[0], ...history.slice(-29)]
+    : history.slice(-30);
+  const buildMsgs = (allowImages: boolean): ORMsg[] => {
+    const out: ORMsg[] = [{ role: "system", content: systemPrompt(ctx) }];
+    for (const m of recent) {
+      if (m.role === "user") {
+        const parts: unknown[] = [{ type: "text", text: m.text }];
+        for (const a of m.attachments || []) {
+          if (a.type.startsWith("image/")) {
+            parts.push(allowImages ? { type: "image_url", image_url: { url: a.data } } : { type: "text", text: `\n[Attached image: ${a.name}]` });
+          } else {
+            parts.push({ type: "text", text: `\n[Attached file ${a.name}]\n${a.data.slice(0, 30000)}` });
+          }
+        }
+        out.push({ role: "user", content: parts });
+      } else if (m.text) out.push({ role: "assistant", content: m.text });
+    }
+    return out;
+  };
+  const msgs = buildMsgs(true);
+  const textOnlyMsgs = buildMsgs(false);
 
   const blocks: Block[] = [];
   let text = "";
@@ -501,17 +606,20 @@ export async function runAgent(history: Msg[], ctx: Ctx): Promise<Result> {
   const sources: { title: string; url: string }[] = [];
   const failovers: GatewayId[] = [];
   let usedGateway: GatewayId | undefined;
-  const push = () => ctx.onUpdate([...blocks], text);
+  const push = (gateway?: GatewayId) => ctx.onUpdate([...blocks], text, { cost, tokens: { ...tokens }, gateway });
 
   let carrySteer: string[] = [];
+  let hitRoundLimit = false;
   for (let round = 0; round < 14; round++) {
     if (ctx.signal.aborted) break;
     const steers = [...carrySteer, ...(ctx.drainSteer?.() || [])];
     carrySteer = [];
     for (const st of steers) {
       blocks.push({ type: "steer", text: st });
-      msgs.push({ role: "user", content: `[Mid-reply guidance from user]: ${st}` });
-      push();
+      const steerMsg: ORMsg = { role: "user", content: `[Mid-reply guidance from user]: ${st}` };
+      msgs.push(steerMsg);
+      textOnlyMsgs.push(steerMsg);
+      push(usedGateway);
     }
 
     let completed = false;
@@ -520,16 +628,12 @@ export async function runAgent(history: Msg[], ctx: Ctx): Promise<Result> {
     for (let ci = 0; ci < candidates.length; ci++) {
       if (ctx.signal.aborted) break;
       const cand = candidates[ci];
-      if (ci > 0) {
-        failovers.push(cand.gateway);
-        blocks.push({ type: "note", text: `Switched to ${gatewayLabel(cand.gateway)} after ${gatewayLabel(candidates[ci - 1].gateway)} failed${lastError ? `: ${lastError.message}` : "."}` });
-        push();
-      }
+      const candMsgs = cand.gateway === "ovh" ? textOnlyMsgs : msgs;
       const blockStart = blocks.length;
       const textStart = text.length;
       let res: Response;
       try {
-        res = await requestCompletion(ctx, cand, requestBody(cand, msgs, effort));
+        res = await requestCompletion(ctx, cand, requestBody(cand, candMsgs, effort));
       } catch (e) {
         lastError = e instanceof Error ? e : new Error(String(e));
         continue;
@@ -542,6 +646,12 @@ export async function runAgent(history: Msg[], ctx: Ctx): Promise<Result> {
       }
       if (!res.body) { lastError = new Error(`${gatewayLabel(cand.gateway)} returned an empty response.`); continue; }
 
+      if (ci > 0) {
+        failovers.push(cand.gateway);
+        blocks.push({ type: "note", text: `Switched to ${gatewayLabel(cand.gateway)} after ${gatewayLabel(candidates[ci - 1].gateway)} failed${lastError ? `: ${lastError.message}` : "."}` });
+        push(cand.gateway);
+      }
+
       const reader = res.body.getReader();
       const dec = new TextDecoder();
       let buf = "";
@@ -552,100 +662,136 @@ export async function runAgent(history: Msg[], ctx: Ctx): Promise<Result> {
       let thinkStart = 0;
       let textBlock: Extract<Block, { type: "text" }> | null = null;
       let roundText = "";
-      const calls: { id: string; name: string; args: string }[] = [];
+      const callMap = new Map<number, { id: string; name: string; args: string }>();
+
+      const processLine = (line: string) => {
+        if (!line.startsWith("data:")) return;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") return;
+        let j: {
+          error?: { message?: string };
+          choices?: { delta?: { content?: string; reasoning?: string; reasoning_content?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[];
+          usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
+        };
+        try { j = JSON.parse(payload); } catch { return; }
+        if (j.error) throw new Error(j.error.message || `${gatewayLabel(cand.gateway)} returned an error while streaming.`);
+        const d = j.choices?.[0]?.delta;
+        const reasoning = d?.reasoning || d?.reasoning_content;
+        if (reasoning) {
+          if (!think) { think = { type: "think", text: "" }; thinkStart = Date.now(); blocks.push(think); }
+          think.text += reasoning;
+          push(cand.gateway);
+        }
+        if (d?.content) {
+          if (think && !think.done) { think.done = true; think.seconds = Math.round((Date.now() - thinkStart) / 1000); }
+          if (!textBlock) { textBlock = { type: "text", text: "" }; blocks.push(textBlock); }
+          textBlock.text += d.content;
+          roundText += d.content;
+          text = blocks.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("\n\n");
+          push(cand.gateway);
+        }
+        for (const tc of d?.tool_calls || []) {
+          const idx = typeof tc.index === "number" && Number.isFinite(tc.index)
+            ? tc.index
+            : (tc.id ? [...callMap.values()].findIndex((x) => x.id === tc.id) : callMap.size - 1);
+          const resolvedIdx = idx >= 0 ? idx : callMap.size;
+          let c = callMap.get(resolvedIdx);
+          if (!c) {
+            c = { id: tc.id || uid(), name: "", args: "" };
+            callMap.set(resolvedIdx, c);
+          }
+          if (tc.id) c.id = tc.id;
+          if (tc.function?.name) c.name += tc.function.name;
+          if (tc.function?.arguments) c.args += tc.function.arguments;
+        }
+        if (j.usage) {
+          tokens.in += j.usage.prompt_tokens || 0;
+          tokens.out += j.usage.completion_tokens || 0;
+          cost += j.usage.cost ?? (((j.usage.prompt_tokens || 0) * (liveInfo?.input ?? model.inPrice) + (j.usage.completion_tokens || 0) * (liveInfo?.output ?? model.outPrice)) / 1e6);
+          push(cand.gateway);
+        }
+      };
+
       try {
         while (true) {
           const { value, done } = await reader.read();
           if (stalled) throw new Error("The model stopped sending data for 90 seconds. Try again.");
           if (ctx.signal.aborted) throw new Error("Stopped.");
-          if (done) break;
+          if (done) {
+            buf += dec.decode();
+            for (const line of buf.split("\n")) processLine(line);
+            break;
+          }
           resetIdle();
           buf += dec.decode(value, { stream: true });
           const lines = buf.split("\n");
           buf = lines.pop() || "";
-          for (const line of lines) {
-            if (!line.startsWith("data:")) continue;
-            const payload = line.slice(5).trim();
-            if (!payload || payload === "[DONE]") continue;
-            let j: {
-              error?: { message?: string };
-              choices?: { delta?: { content?: string; reasoning?: string; reasoning_content?: string; tool_calls?: { index: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[];
-              usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
-            };
-            try { j = JSON.parse(payload); } catch { continue; }
-            if (j.error) throw new Error(j.error.message || `${gatewayLabel(cand.gateway)} returned an error while streaming.`);
-            const d = j.choices?.[0]?.delta;
-            const reasoning = d?.reasoning || d?.reasoning_content;
-            if (reasoning) {
-              if (!think) { think = { type: "think", text: "" }; thinkStart = Date.now(); blocks.push(think); }
-              think.text += reasoning;
-              push();
-            }
-            if (d?.content) {
-              if (think && !think.done) { think.done = true; think.seconds = Math.round((Date.now() - thinkStart) / 1000); }
-              if (!textBlock) { textBlock = { type: "text", text: "" }; blocks.push(textBlock); }
-              textBlock.text += d.content;
-              roundText += d.content;
-              text = blocks.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("\n\n");
-              push();
-            }
-            for (const tc of d?.tool_calls || []) {
-              const c = calls[tc.index] || (calls[tc.index] = { id: tc.id || uid(), name: "", args: "" });
-              if (tc.id) c.id = tc.id;
-              if (tc.function?.name) c.name += tc.function.name;
-              if (tc.function?.arguments) c.args += tc.function.arguments;
-            }
-            if (j.usage) {
-              tokens.in += j.usage.prompt_tokens || 0;
-              tokens.out += j.usage.completion_tokens || 0;
-              cost += j.usage.cost ?? (((j.usage.prompt_tokens || 0) * (liveInfo?.input ?? model.inPrice) + (j.usage.completion_tokens || 0) * (liveInfo?.output ?? model.outPrice)) / 1e6);
-            }
-          }
+          for (const line of lines) processLine(line);
         }
       } catch (e) {
-        clearTimeout(idle);
         if (ctx.signal.aborted) throw new Error("Stopped.");
         lastError = e instanceof Error ? e : new Error(String(e));
         const produced = blocks.length > blockStart || text.length > textStart;
         if (produced) throw lastError;  // never duplicate partially streamed output on another gateway
         continue;                        // nothing streamed: shift to the next gateway
+      } finally {
+        clearTimeout(idle);
+        reader.releaseLock();
       }
-      clearTimeout(idle);
-      if (think && !think.done) { think.done = true; think.seconds = Math.round((Date.now() - thinkStart) / 1000); push(); }
+      const activeThink = think as Extract<Block, { type: "think" }> | null;
+      if (activeThink && !activeThink.done) { activeThink.done = true; activeThink.seconds = Math.round((Date.now() - thinkStart) / 1000); push(cand.gateway); }
       usedGateway = cand.gateway;
       completed = true;
 
+      const calls = [...callMap.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
       if (!calls.length) {
         carrySteer = ctx.drainSteer?.() || [];
         if (carrySteer.length) { completed = false; break; }
         break;
       }
-      msgs.push({ role: "assistant", content: roundText || null, tool_calls: calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.args || "{}" } })) });
+      const assistantCallMsg: ORMsg = { role: "assistant", content: roundText || null, tool_calls: calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.args || "{}" } })) };
+      msgs.push(assistantCallMsg);
+      textOnlyMsgs.push(assistantCallMsg);
       for (const c of calls) {
         let args: Record<string, unknown> = {};
-        try { args = JSON.parse(c.args || "{}"); } catch { /* malformed tool args */ }
-        const tb: Extract<Block, { type: "tool" }> = { type: "tool", id: c.id, name: c.name, label: (LABELS[c.name] || (() => c.name))(args), status: "running" };
-        blocks.push(tb);
-        push();
-        let out = "";
+        let parseErr: string | null = null;
         try {
-          out = await execTool(c.name, args, ctx, blocks, tb, push);
-          if (tb.status === "running") tb.status = "done";
-          if (c.name === "web_search") for (const l of out.matchAll(/^\d+\. (.+)\n\s+(https?:\S+)/gm)) if (sources.length < 8) sources.push({ title: l[1], url: l[2] });
-        } catch (e) {
-          tb.status = "error";
-          out = "Error: " + (e instanceof Error ? e.message : String(e));
+          const parsed = JSON.parse(c.args || "{}");
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
+          else parseErr = "Tool arguments must be a JSON object.";
+        } catch (err) {
+          parseErr = `Invalid JSON arguments: ${err instanceof Error ? err.message : String(err)}`;
+        }
+        const tb: Extract<Block, { type: "tool" }> = { type: "tool", id: c.id, name: c.name, label: (LABELS[c.name] || (() => c.name))(args), status: parseErr ? "error" : "running" };
+        blocks.push(tb);
+        push(usedGateway);
+        let out = "";
+        if (parseErr) {
+          out = `Error: ${parseErr}`;
           tb.output = out;
+        } else {
+          try {
+            out = await execTool(c.name, args, ctx, blocks, tb, () => push(usedGateway));
+            if (tb.status === "running") tb.status = "done";
+            if (c.name === "web_search") for (const l of out.matchAll(/^\d+\. (.+)\n\s+(https?:\S+)/gm)) if (sources.length < 8) sources.push({ title: l[1], url: l[2] });
+          } catch (e) {
+            tb.status = "error";
+            out = "Error: " + (e instanceof Error ? e.message : String(e));
+            tb.output = out;
+          }
+          if (c.name === "generate_image" && tb.status === "done") {
+            const f = ctx.files[tb.files![0]];
+            blocks.push({ type: "image", path: f.path, url: f.url!, prompt: String(args.prompt || "") });
+          }
         }
-        if (c.name === "generate_image" && tb.status === "done") {
-          const f = ctx.files[tb.files![0]];
-          blocks.push({ type: "image", path: f.path, url: f.url!, prompt: String(args.prompt || "") });
-        }
-        push();
-        msgs.push({ role: "tool", tool_call_id: c.id, name: c.name, content: out || "(empty)" });
+        push(usedGateway);
+        const toolResultMsg: ORMsg = { role: "tool", tool_call_id: c.id, name: c.name, content: out || "(empty)" };
+        msgs.push(toolResultMsg);
+        textOnlyMsgs.push(toolResultMsg);
       }
       // Tool results must be sent back to the model so it can finish its answer.
       needsAnotherRound = true;
+      if (round === 13) hitRoundLimit = true;
       break;
     }
 
@@ -657,6 +803,10 @@ export async function runAgent(history: Msg[], ctx: Ctx): Promise<Result> {
     }
     // The reply for this round finished: stop instead of requesting it again.
     break;
+  }
+  if (hitRoundLimit) {
+    blocks.push({ type: "note", text: "Stopped after 14 tool rounds." });
+    push(usedGateway);
   }
   return { blocks, text, cost, tokens, sources: sources.length ? sources : undefined, gateway: usedGateway, failovers };
 }
@@ -873,11 +1023,11 @@ export async function runOffline(history: Msg[], ctx: Ctx): Promise<Result> {
   }
 
   if (/(search|latest|news|compare|what is|who is|how does|why|explain|summar|research|weather|price)/.test(p) || p.endsWith("?")) {
-    await say("Searching the web and gathering sources.");
-    let res: { title: string; url: string; snippet: string }[] = [];
-    await tool("web_search", `Searched the web · “${prompt.slice(0, 40)}”`, 100, async () => { try { res = await webSearch(prompt, ctx.signal); } catch { res = []; } return res.map((r) => `${r.title}\n${r.url}`).join("\n\n") || "No results (offline?)"; }, undefined, undefined, { query: prompt });
-    if (res.length) { await stream(`Here's what I found for *“${prompt.slice(0, 80)}”*:\n\n${res.slice(0, 5).map((r, i) => `${i + 1}. **[${r.title}](${r.url})** — ${r.snippet || "…"}`).join("\n")}\n\nAdd an OpenRouter key in **Settings → Model provider** so I can fetch every page and synthesize a complete cited answer.`); const r = finish(); r.sources = res.slice(0, 6).map((x) => ({ title: x.title, url: x.url })); return r; }
-    await stream(`I couldn't reach the web search proxy just now. Add an OpenRouter API key in **Settings → Model provider** for full research with citations.`); return finish();
+  await say("Searching the web and gathering sources.");
+  let res: { title: string; url: string; snippet: string }[] = [];
+  await tool("web_search", `Searched the web · “${prompt.slice(0, 40)}”`, 100, async () => { try { res = await webSearch(prompt, ctx.signal); } catch { res = []; } return res.map((r) => `${r.title}\n${r.url}`).join("\n\n") || "No results (offline?)"; }, undefined, undefined, { query: prompt });
+  if (res.length) { await stream(`Here's what I found for *“${prompt.slice(0, 80)}”*:\n\n${res.slice(0, 5).map((r, i) => `${i + 1}. **[${r.title}](${r.url})** — ${r.snippet || "…"}`).join("\n")}\n\nAdd an API key (OpenRouter, Kilo Gateway, or OVHcloud) in **Settings → Model provider** so I can fetch every page and synthesize a complete cited answer.`); const r = finish(); r.sources = res.slice(0, 6).map((x) => ({ title: x.title, url: x.url })); return r; }
+  await stream(`I couldn't reach the web search proxy just now. Add an API key (OpenRouter, Kilo Gateway, or OVHcloud) in **Settings → Model provider** for full research with citations.`); return finish();
   }
 
   await say("Short request. Answering directly.");

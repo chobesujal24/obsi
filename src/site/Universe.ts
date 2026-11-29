@@ -200,6 +200,25 @@ export function mountUniverse(container: HTMLElement): () => void {
   const isTablet = innerWidth < 1024;
   let cancelled = false;
   let cleanup: (() => void) | null = null;
+  let earlyRenderer: THREE.WebGLRenderer | null = null;
+  let earlyAlphaTex: THREE.Texture | null = null;
+  let earlyGltfScene: THREE.Object3D | null = null;
+
+  const disposeObjectTree = (root: THREE.Object3D) => {
+    root.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      m.geometry?.dispose?.();
+      if (Array.isArray(m.material)) {
+        m.material.forEach((mat) => {
+          (mat as THREE.MeshStandardMaterial).alphaMap?.dispose?.();
+          mat.dispose();
+        });
+      } else if (m.material) {
+        (m.material as THREE.MeshStandardMaterial).alphaMap?.dispose?.();
+        m.material.dispose();
+      }
+    });
+  };
 
   // Defer one animation frame so immediate redirects/unmounts skip GLTF parsing and blob image fetches.
   let startRaf = 0;
@@ -208,7 +227,11 @@ export function mountUniverse(container: HTMLElement): () => void {
     (async () => {
     const loader = new GLTFLoader();
     const gltf = await loader.parseAsync(getSceneBytes(), "");
-    if (cancelled) return;
+    earlyGltfScene = gltf.scene;
+    if (cancelled) {
+      disposeObjectTree(gltf.scene);
+      return;
+    }
 
     const nu = sceneStateMain as unknown as SceneState;
     const forra = sceneStateForra as unknown as SceneState;
@@ -216,6 +239,7 @@ export function mountUniverse(container: HTMLElement): () => void {
     const idOf = (name: string) => Object.keys(objs).find((k) => objs[k]?.name === name) ?? "";
 
     const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+    earlyRenderer = renderer;
     renderer.setPixelRatio(Math.min(devicePixelRatio || 1, isSmall ? 1.5 : 2));
     renderer.setClearColor(CFG.background, 1);
     container.appendChild(renderer.domElement);
@@ -255,7 +279,14 @@ export function mountUniverse(container: HTMLElement): () => void {
     const matDef = mats.find((m) => m.overrideObjectId === modelId) ?? mats[0];
     if (matDef) {
       const tex = await new THREE.TextureLoader().loadAsync(alphaMapUrl);
-      if (cancelled) { renderer.dispose(); return; }
+      earlyAlphaTex = tex;
+      if (cancelled) {
+        tex.dispose();
+        disposeObjectTree(gltf.scene);
+        renderer.domElement.remove();
+        renderer.dispose();
+        return;
+      }
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
       tex.colorSpace = THREE.NoColorSpace;
@@ -401,18 +432,46 @@ export function mountUniverse(container: HTMLElement): () => void {
       mixer?.stopAllAction();
       composer.dispose();
       renderer.dispose();
-      scene.traverse((obj) => {
-        const m = obj as THREE.Mesh;
-        m.geometry?.dispose?.();
-        if (Array.isArray(m.material)) m.material.forEach((x) => x.dispose());
-        else m.material?.dispose?.();
-      });
+      earlyAlphaTex?.dispose();
+      earlyAlphaTex = null;
+      disposeObjectTree(scene);
       renderer.domElement.remove();
+      earlyRenderer = null;
+      earlyGltfScene = null;
     };
     })().catch(() => {
+      earlyAlphaTex?.dispose();
+      earlyAlphaTex = null;
+      if (earlyGltfScene) {
+        disposeObjectTree(earlyGltfScene);
+        earlyGltfScene = null;
+      }
+      if (earlyRenderer) {
+        earlyRenderer.domElement.remove();
+        earlyRenderer.dispose();
+        earlyRenderer = null;
+      }
       if (!cancelled) container.className = "svt-still";
     });
   });
 
-  return () => { cancelled = true; cancelAnimationFrame(startRaf); cleanup?.(); };
+  return () => {
+    cancelled = true;
+    cancelAnimationFrame(startRaf);
+    if (cleanup) {
+      cleanup();
+      return;
+    }
+    earlyAlphaTex?.dispose();
+    earlyAlphaTex = null;
+    if (earlyGltfScene) {
+      disposeObjectTree(earlyGltfScene);
+      earlyGltfScene = null;
+    }
+    if (earlyRenderer) {
+      earlyRenderer.domElement.remove();
+      earlyRenderer.dispose();
+      earlyRenderer = null;
+    }
+  };
 }

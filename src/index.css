@@ -20,7 +20,8 @@
 .clone-toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 200; background: #fff; color: #000; padding: 12px 20px; border-radius: 999px; font: 500 14px "DM Sans", sans-serif; letter-spacing: -.02em; max-width: calc(100vw - 32px); text-align: center; box-shadow: 0 16px 48px #0006; }
 .st-keyrow { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px 12px; align-items: center; }
 .srcs { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 4px; }
-.srcs a { display: inline-flex; align-items: center; gap: 6px; max-width: 280px; padding: 4px 10px; border: 1px solid var(--stroke-2); border-radius: 999px; background: var(--panel-solid); color: var(--text); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.srcs a { display: inline-flex; align-items: center; gap: 6px; max-width: 280px; padding: 4px 10px; border: 1px solid var(--stroke-2); border-radius: 999px; background: var(--panel-solid); color: var(--text); font-size: 12px; text-decoration: none; overflow: hidden; }
+.srcs a .src-lbl { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .srcs a:hover { border-color: var(--accent-2); color: var(--text-strong); }
 .srcs svg { width: 12px; height: 12px; flex-shrink: 0; color: var(--muted); }
 @media (max-width: 640px) { .st-keyrow { grid-template-columns: 1fr; } }
@@ -35,7 +36,8 @@
 .mp-section-divider { border-top: 1px solid var(--stroke); margin: 4px 0 0; }
 .mp-note { margin-top: 10px; padding: 8px 10px; border-radius: var(--radius-xs, 8px); background: rgba(var(--accent-2-rgb), .08); font-size: 12.5px; color: var(--muted); }
 .mp-note a { color: var(--text-strong); font-weight: 600; text-decoration: underline; }
-.mp-catalog-status { float: right; color: var(--muted); font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; }
+.mp-sec-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.mp-catalog-status { color: var(--muted); font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; }
 .mp-search { display: flex; align-items: center; gap: 7px; margin: 6px 8px 8px; padding: 7px 9px; border: 1px solid var(--stroke-2); border-radius: 8px; color: var(--muted); }
 .mp-search input { width: 100%; min-width: 0; border: 0; outline: 0; background: none; font-size: 12px; color: var(--text); }
 .mp-route { display: block; margin-top: 3px; font: 10px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -55,7 +57,7 @@
 .mg-chain { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
 .mg-chain .chain-item { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--stroke-2); border-radius: 999px; padding: 4px 9px; font-size: 12px; background: var(--bg-2); }
 .mg-chain .chain-item.off { opacity: .45; }
-.mg-chain .chain-item button { border: 0; background: none; color: var(--muted); padding: 0 2px; font-size: 12px; }
+.mg-chain .chain-item button { border: 0; background: none; color: var(--muted); padding: 2px 4px; font-size: 12px; cursor: pointer; }
 .mg-chain .chain-item button:hover { color: var(--text-strong); }
 .mp-chain { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
 .mp-chain span { font-size: 10px; border: 1px solid var(--stroke); border-radius: 999px; padding: 1px 6px; color: var(--muted); }
@@ -80,3 +82,128 @@
    accent is near-white (unreadable "Save" buttons). */
 :root { --on-primary: #ffffff; }
 :root[data-mode="dark"] { --on-primary: #0a0a0c; }
+
+/* Accessible theme-card button reset (decouples card selection from nested edit/delete actions) */
+.st-theme { display: flex; flex-direction: column; cursor: default; }
+.st-theme-pick { display: flex; flex-direction: column; flex: 1; width: 100%; border: 0; padding: 0; background: none; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+.st-theme-pick .st-theme-name { display: block; width: 100%; padding: 9px 12px 0; }
+.st-theme-foot { border-top: 1px solid var(--stroke); gap: 6px; padding: 7px 10px 8px 12px; display: flex; align-items: center; justify-content: space-between; min-height: 38px; }
+.st-theme-meta { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.st-theme-actions { margin-left: auto; }
+
+/* Native <dialog> modals for ThemeEditor, Lightbox & Sandboxed HTML preview */
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
+dialog.te:not([open]),
+dialog.lightbox:not([open]),
+dialog.fp-sandbox-dlg:not([open]) { display: none; }
+dialog.te[open] {
+  margin: 0 0 0 auto;
+  max-width: none;
+  max-height: none;
+  color: var(--text);
+  padding: 0;
+  inset: 12px 12px 12px auto;
+}
+dialog.te::backdrop { background: rgba(var(--black-rgb), .35); }
+@media (width <= 820px) {
+  dialog.te[open] { inset: auto 0 0; width: 100vw; height: 78dvh; margin: 0; }
+}
+dialog.lightbox[open] {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  background: transparent;
+  color: #fff;
+}
+dialog.lightbox::backdrop { background: rgba(0, 0, 0, .86); }
+.lightbox-close {
+  position: fixed;
+  top: max(16px, env(safe-area-inset-top, 0px));
+  right: max(16px, env(safe-area-inset-right, 0px));
+  z-index: 2;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, .25);
+  background: rgba(16, 16, 20, .82);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.lightbox-close:hover { background: rgba(40, 40, 48, .95); }
+.lightbox-close svg { width: 18px; height: 18px; }
+
+dialog.fp-sandbox-dlg[open] {
+  width: min(1180px, 94vw);
+  height: min(860px, 90dvh);
+  max-width: none;
+  max-height: none;
+  border: 1px solid var(--stroke-2);
+  border-radius: var(--radius-md);
+  background: var(--panel-solid);
+  color: var(--text);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 30px 90px rgba(0, 0, 0, .45);
+}
+dialog.fp-sandbox-dlg::backdrop { background: rgba(0, 0, 0, .72); }
+.fp-sandbox-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--stroke); background: var(--panel-solid); }
+.fp-sandbox-title { font: 600 13.5px var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-sandbox-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.fp-sandbox-frame { flex: 1; width: 100%; border: 0; background: #fff; }
+
+/* Action-button resets for FilePanel / ImageCard / non-interactive attachment chips */
+button.fp-zip { background: none; border: 0; width: 100%; cursor: pointer; text-align: left; font: inherit; }
+button.att-chip, div.att-chip { text-align: left; }
+div.att-chip { cursor: default; }
+div.att-chip:hover { border-color: var(--stroke-2); transform: none; }
+.ic-fallback {
+  min-height: 180px;
+  padding: 24px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 13px;
+}
+.ic-fallback svg { width: 24px; height: 24px; opacity: .7; }
+.toast-close { background: none !important; padding: 4px 8px !important; opacity: .85; }
+.toast-close:hover { opacity: 1; }
+
+/* Focus visibility & coarse touch target compliance inside app UI */
+:is(.chat-app, .st-wrap, dialog.te, dialog.lightbox, dialog.fp-sandbox-dlg) :is(a, button, input, select, textarea, summary, [tabindex]):not(.composer textarea, .sb-search input, .mp-search input, .te-name):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+:is(.composer:has(textarea:focus-visible), .sb-search:has(input:focus-visible), .mp-search:has(input:focus-visible)) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+:is(.composer textarea, .sb-search input, .mp-search input):focus-visible {
+  outline: none;
+}
+@media (forced-colors: active) {
+  :is(.chat-app, .st-wrap, dialog.te, dialog.lightbox, dialog.fp-sandbox-dlg) :is(a, button, input, select, textarea, summary, [tabindex]):not(.composer textarea, .sb-search input, .mp-search input, .te-name):focus-visible,
+  :is(.composer:has(textarea:focus-visible), .sb-search:has(input:focus-visible), .mp-search:has(input:focus-visible)) {
+    outline: 2px solid Highlight;
+  }
+}
+@media (hover: none), (pointer: coarse) {
+  .tray-item .ti-x, .sb-actions, .st-theme-actions { opacity: 1; pointer-events: auto; }
+}
+@media (pointer: coarse) {
+  :is(.chat-app, .st-wrap, dialog.te, dialog.lightbox, dialog.fp-sandbox-dlg) :is(.ibtn, .cbtn, .act, .mp-btn, .starter, .sb-open, .sb-new, .st-link, .st-theme-actions button) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .ti-x { width: 28px; height: 28px; }
+}
