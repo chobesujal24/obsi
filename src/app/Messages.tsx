@@ -3,7 +3,14 @@ import { MODELS, EFFORTS } from "../lib/content";
 import type { Block, Msg, AFile } from "../lib/ai";
 import { Icon, LogoMark, Md, cx, fileIcon, fmtSize, money, safeUrl } from "./ui";
 import { downloadFile } from "./FilePanel";
-import { GATEWAYS } from "../lib/gateways";
+import { GATEWAYS, gatewayShortLabel, type GatewayId } from "../lib/gateways";
+import { getProvider, PROVIDER_KEY } from "../lib/store";
+
+const IMAGE_MODEL_LABELS: Record<string, string> = {
+  flux: "FLUX",
+  turbo: "FLUX turbo",
+  kontext: "FLUX Kontext",
+};
 
 type ThinkB = Extract<Block, { type: "think" }>; type ToolB = Extract<Block, { type: "tool" }>; type ImageB = Extract<Block, { type: "image" }>; type QuestionB = Extract<Block, { type: "question" }>;
 const TOOL_ICON: Record<string, string> = { load_capability: "sparkles", read_skill_file: "bookOpen", write_file: "filePen", read_file: "fileText", list_files: "files", create_presentation: "presentation", create_spreadsheet: "fileSpreadsheet", create_document: "fileText", run_python: "terminal", run_javascript: "terminal", web_search: "globe", web_fetch: "bookOpen", generate_image: "image", write_memory: "notebookPen", read_memory: "notebookPen", search_memory: "search", delete_memory: "trash2", search_conversation_history: "history", remember: "brain", create_theme: "palette", theme_edit: "palette", ask_user: "messageCircleQuestion" };
@@ -122,15 +129,26 @@ function ImageCard({ b, onOpen, onZoom }: { b: ImageB; onOpen: (p: string) => vo
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [expanded, setExpanded] = useState(false);
+  const [imgModel, setImgModel] = useState(() => getProvider().imageModel || "FLUX");
+  useEffect(() => {
+    const sync = () => setImgModel(getProvider().imageModel || "FLUX");
+    window.addEventListener(PROVIDER_KEY, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(PROVIDER_KEY, sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+  const imgModelLabel = IMAGE_MODEL_LABELS[imgModel] || imgModel;
   const safeSrc = safeUrl(b.url, "image") || "";
   const imgSrc = retry > 0 && /^https?:/i.test(safeSrc)
     ? `${safeSrc}${safeSrc.includes("?") ? "&" : "?"}_r=${retry}`
     : safeSrc;
   useEffect(() => { setLoaded(false); setFailed(false); }, [b.url]);
   return (
-    <figure className={cx("imgcard svelte-1szayj1", { done: true, loaded: loaded && !failed })}>
+    <figure className={cx("imgcard svelte-1szayj1", { done: !b.loading, loaded: !b.loading && loaded && !failed })}>
       <div className="ic-frame">
-        {!loaded && !failed && <div className="ic-canvas" aria-hidden="true"><span className="ic-blob b1" /><span className="ic-blob b2" /><span className="ic-blob b3" /> <span className="ic-grain" /></div>}
+        {(b.loading || (!loaded && !failed)) && <div className="ic-canvas" aria-hidden="true"><span className="ic-blob b1" /><span className="ic-blob b2" /><span className="ic-blob b3" /> <span className="ic-grain" /></div>}
         {failed || !imgSrc ? (
           <div className="ic-fallback" role="status">
             <Icon n="image" />
@@ -150,7 +168,7 @@ function ImageCard({ b, onOpen, onZoom }: { b: ImageB; onOpen: (p: string) => vo
       </div>
       <figcaption>
         {b.prompt && <button type="button" className={cx("ic-prompt", { expanded })} onClick={() => setExpanded(!expanded)}>{b.prompt}</button>}
-        <span className="ic-meta"><span>FLUX</span> <span className="ic-path">{b.path}</span></span>
+        <span className="ic-meta"><span>{imgModelLabel}</span> <span className="ic-path">{b.path}</span></span>
       </figcaption>
     </figure>
   );
@@ -247,15 +265,66 @@ export function AiMessage({ m, live, files, onOpen, onZoom, onRegenerate, onPrev
             {safeSources.map((s) => <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer" title={s.url}><Icon n="externalLink" /><span className="src-lbl">{s.title}</span></a>)}
           </div>
         )}
-        {!live && (
-          <div className="msg-actions">
-            <button className="act" type="button" title={copied ? "Copied" : "Copy"} aria-label={copied ? "Copied reply" : "Copy reply"} onClick={() => { navigator.clipboard?.writeText(m.text); setCopied(true); setTimeout(() => setCopied(false), 1200); }}><Icon n={copied ? "check" : "copy"} /></button>
-            {onRegenerate && <button className="act" type="button" title="Regenerate" aria-label="Regenerate reply" onClick={onRegenerate}><Icon n="rotateCw" /></button>}
-            {model && <span className="act-model" title={`${model} at ${eff} effort`}><i /> {model} · {eff}</span>}
-            {m.gateway && <span className="act-model act-gateway" title="Gateway that served this reply">via {GATEWAYS[m.gateway as keyof typeof GATEWAYS]?.short || m.gateway}</span>}
-            {m.cost !== undefined && <span className="act-cost" title="Cost of this reply">{money(m.cost)}</span>}
-          </div>
-        )}
+        {!live && (() => {
+          const provider = getProvider();
+          const gwId = m.gateway as GatewayId | undefined;
+          const gwShort = gwId ? gatewayShortLabel(gwId, provider) : "";
+          const isFreeRoute = m.upstreamModel === "openrouter/free" || Boolean(m.upstreamModel?.endsWith(":free"));
+          const tokenTip = m.usageMeasured === false
+            ? "Tokens not reported by provider"
+            : m.tokens && (m.tokens.in > 0 || m.tokens.out > 0)
+              ? `${m.tokens.in.toLocaleString()} in · ${m.tokens.out.toLocaleString()} out tokens`
+              : "";
+          const latencyTip = [
+            m.ttftMs ? `TTFT ${m.ttftMs >= 1000 ? `${(m.ttftMs / 1000).toFixed(2)}s` : `${Math.round(m.ttftMs)}ms`}` : "",
+            m.latencyMs ? `Total ${m.latencyMs >= 1000 ? `${(m.latencyMs / 1000).toFixed(2)}s` : `${Math.round(m.latencyMs)}ms`}` : "",
+          ].filter(Boolean).join(" · ");
+          const failoverTip = m.failovers?.length
+            ? `Failover path: ${m.failovers.map((g) => gatewayShortLabel(g as GatewayId, provider)).join(" → ")} → ${gwShort || "fallback"}`
+            : "";
+          const modelTitle = [
+            `${model}${eff ? ` at ${eff} effort` : ""}`,
+            m.upstreamModel ? `Upstream: ${m.upstreamModel}` : "",
+            gwShort ? `Gateway: ${gwShort}` : "",
+            tokenTip,
+            latencyTip,
+          ].filter(Boolean).join(" · ");
+          const gwDisplayLong = gwId === ("custom" as GatewayId)
+            ? gwShort
+            : (gwId && GATEWAYS[gwId]?.label) || gwShort;
+          const gatewayTitle = [
+            gwShort ? `Served via ${gwDisplayLong}` : "Offline demo mode",
+            m.upstreamModel ? `Model: ${m.upstreamModel}` : "",
+            m.anonymous ? "Keyless / anonymous route" : "",
+            isFreeRoute ? "OpenRouter :free tier" : "",
+            failoverTip,
+            tokenTip,
+            latencyTip,
+          ].filter(Boolean).join(" · ");
+          const costTitle = [
+            m.cost === 0 && (m.anonymous || isFreeRoute || m.mode === "demo") ? "Free ($0.00)" : "Cost of this reply",
+            tokenTip,
+            latencyTip,
+          ].filter(Boolean).join(" · ");
+          return (
+            <div className="msg-actions">
+              <button className="act" type="button" title={copied ? "Copied" : "Copy"} aria-label={copied ? "Copied reply" : "Copy reply"} onClick={() => { navigator.clipboard?.writeText(m.text); setCopied(true); setTimeout(() => setCopied(false), 1200); }}><Icon n={copied ? "check" : "copy"} /></button>
+              {onRegenerate && <button className="act" type="button" title="Regenerate" aria-label="Regenerate reply" onClick={onRegenerate}><Icon n="rotateCw" /></button>}
+              {model && <span className={cx("act-model", m.effort && `e-${m.effort}`)} title={modelTitle}><i /> {model}{eff ? ` · ${eff}` : ""}</span>}
+              {(gwShort || m.upstreamModel) && (
+                <span className="act-model act-gateway" title={gatewayTitle}>
+                  {gwShort ? `via ${gwShort}` : ""}
+                  {m.upstreamModel && <span className="act-upstream">{gwShort ? ` · ${m.upstreamModel}` : m.upstreamModel}</span>}
+                </span>
+              )}
+              {m.mode === "demo" && <span className="act-model act-tag" title="Offline scripted reply">Demo</span>}
+              {m.mode !== "demo" && m.anonymous && <span className="act-model act-tag" title="Keyless / anonymous inference">Keyless</span>}
+              {isFreeRoute && <span className="act-model act-tag ok" title="OpenRouter :free model">:free</span>}
+              {m.failovers && m.failovers.length > 0 && <span className="act-model act-tag warn" title={failoverTip}>Failover</span>}
+              {m.cost !== undefined && <span className="act-cost" title={costTitle}>{money(m.cost)}</span>}
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

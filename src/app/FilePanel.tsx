@@ -213,9 +213,11 @@ export function FilePanel({ files, selected, onSelect, onClose, onResize, mobile
   const f = selected ? files[selected] : null;
   const [src, setSrc] = useState(false); const [nonce, setNonce] = useState(0); const [drag, setDrag] = useState(false); const [openW, setOpenW] = useState(true);
   const [sandboxModal, setSandboxModal] = useState(false);
+  const [imgErr, setImgErr] = useState(false);
+  const [imgRetry, setImgRetry] = useState(0);
   const ref = useRef<HTMLElement>(null);
   const sandboxDlg = useRef<HTMLDialogElement>(null);
-  useEffect(() => { setSrc(false); setSandboxModal(false); }, [selected]);
+  useEffect(() => { setSrc(false); setSandboxModal(false); setImgErr(false); setImgRetry(0); }, [selected]);
   useEffect(() => {
     const dlg = sandboxDlg.current;
     if (!dlg) return;
@@ -287,7 +289,26 @@ export function FilePanel({ files, selected, onSelect, onClose, onResize, mobile
         </nav>
         <div className="fp-view">
           {!f ? <div className="fp-placeholder"><Icon n="files" /><span>Select a file to preview it.</span></div>
-            : isImg(f) ? <div className="fp-image checker"><img src={safeImgSrc(f)} alt={f.path} /></div>
+            : isImg(f) ? (() => {
+              const rawImg = safeImgSrc(f);
+              const imgUrl = imgRetry > 0 && /^https?:/i.test(rawImg)
+                ? `${rawImg}${rawImg.includes("?") ? "&" : "?"}_r=${imgRetry}`
+                : rawImg;
+              return imgErr || !imgUrl ? (
+                <div className="fp-placeholder">
+                  <Icon n="image" />
+                  <span>Image preview could not be loaded.</span>
+                  {rawImg && (
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button type="button" className="btn-sm" onClick={() => { setImgErr(false); setImgRetry((r) => r + 1); }}><Icon n="rotateCw" /> Retry</button>
+                      {/^https?:/i.test(rawImg) && <a className="btn-sm" href={rawImg} target="_blank" rel="noopener noreferrer"><Icon n="externalLink" /> Open</a>}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="fp-image checker"><img src={imgUrl} alt={f.path} onError={() => setImgErr(true)} /></div>
+              );
+            })()
             : isXlsx(f.path) && f.binary ? <XlsxPreview f={f} />
             : isPptx(f.path) ? <PptxPreview f={f} />
             : isDocx(f.path) ? <DocxPreview f={f} />

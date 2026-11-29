@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
 import { idbGet, idbPut, idbDelete } from "./db";
+import { GATEWAY_ORDER, normalizeCustomBaseUrl, type CustomProviderConfig, type GatewayId } from "./gateways";
+import { clearGatewayAuthFailures, resetAllHealth } from "./health";
+
+export type { CustomProviderConfig };
 
 /* ─────────── safe storage wrappers (QuotaExceededError / SecurityError) ─────────── */
 export function lsGet(key: string): string | null {
@@ -332,18 +336,192 @@ export interface Provider {
   kiloKey?: string;
   /** OVHcloud AI Endpoints access token. */
   ovhKey?: string;
-  /** Opt in to OVHcloud's anonymous 2-requests/minute tier. */
+  /** Opt in to OVHcloud's anonymous tier (strictly capped by IP/model in live headers). */
   ovhAnon?: boolean;
-  /** Failover order for the Coal model. */
-  coalChain?: import("./gateways").GatewayId[];
+  /** Keyless remote fallback gateway (APILLMFree, enabled by default). */
+  apillmfreeEnabled?: boolean;
+  /** Explicit local opt-in for Chrome Built-in AI (LanguageModel Prompt API). */
+  chromeAiEnabled?: boolean;
+  /** Route OpenRouter models via verified :free equivalents when true. */
+  openrouterUseFree?: boolean;
+  /** Explicitly force offline scripted demo mode even when gateways are available. */
+  demoOnly?: boolean;
+  /** Gateways manually disabled by the user. */
+  disabledGateways?: GatewayId[];
+  /** Failover order across gateways (preserved field name for compatibility). */
+  coalChain?: GatewayId[];
+  /** User-configured OpenAI-compatible custom provider (URL + optional API key). */
+  custom?: CustomProviderConfig;
+  /** Saved named custom provider presets. */
+  customPresets?: CustomProviderConfig[];
 }
 export const PROVIDER_KEY = "obsidian_provider";
-const PROVIDER_DEFAULTS: Provider = { key: "", map: {}, imageModel: "flux", kiloKey: "", ovhKey: "", ovhAnon: false, coalChain: ["openrouter", "kilo", "ovh"] };
-export function getProvider(): Provider {
-  const raw = readLS<Partial<Provider>>(PROVIDER_KEY, {});
-  return { ...PROVIDER_DEFAULTS, ...raw, map: raw.map || {}, coalChain: raw.coalChain?.length ? raw.coalChain : PROVIDER_DEFAULTS.coalChain };
+export const PROVIDER_DEFAULTS: Provider = {
+  key: "",
+  map: {},
+  imageModel: "flux",
+  kiloKey: "",
+  ovhKey: "",
+  ovhAnon: false,
+  apillmfreeEnabled: true,
+  chromeAiEnabled: false,
+  openrouterUseFree: false,
+  demoOnly: false,
+  disabledGateways: [],
+  coalChain: ["openrouter", "kilo", "ovh", "custom", "apillmfree", "chromeai"],
+  custom: {
+    enabled: false,
+    name: "Custom Provider",
+    baseUrl: "",
+    apiKey: "",
+    defaultModel: "",
+    modelMap: {},
+    supportsTools: true,
+    supportsVision: false,
+    reasoningStyle: "effort",
+    context: 128_000,
+  },
+  customPresets: [],
+};
+
+const KNOWN_GATEWAYS = new Set<GatewayId>(GATEWAY_ORDER);
+function isGatewayId(value: unknown): value is GatewayId {
+  return typeof value === "string" && KNOWN_GATEWAYS.has(value as GatewayId);
 }
-export function setProvider(p: Provider) { writeLS(PROVIDER_KEY, p); window.dispatchEvent(new Event(PROVIDER_KEY)); }
+
+function normalizeCustomConfig(raw: unknown): CustomProviderConfig {
+  const d = PROVIDER_DEFAULTS.custom!;
+  const c = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Partial<CustomProviderConfig>) : {};
+  const modelMap: Record<string, string> = {};
+  if (c.modelMap && typeof c.modelMap === "object" && !Array.isArray(c.modelMap)) {
+    for (const [k, v] of Object.entries(c.modelMap)) {
+      if (typeof k === "string" && typeof v === "string" && v.trim()) {
+        modelMap[k] = v.trim();
+      }
+    }
+  }
+  const reasoningStyle = c.reasoningStyle === "none"
+    || c.reasoningStyle === "openrouter"
+    || c.reasoningStyle === "effort"
+    || c.reasoningStyle === "think_prefill"
+    ? c.reasoningStyle
+    : d.reasoningStyle;
+  const context = typeof c.context === "number" && Number.isFinite(c.context) && c.context > 0
+    ? Math.round(c.context)
+    : d.context;
+  return {
+    enabled: typeof c.enabled === "boolean" ? c.enabled : d.enabled,
+    name: typeof c.name === "string" ? c.name.slice(0, 80) : d.name,
+    baseUrl: typeof c.baseUrl === "string" ? c.baseUrl : d.baseUrl,
+    apiKey: typeof c.apiKey === "string" ? c.apiKey : d.apiKey,
+    defaultModel: typeof c.defaultModel === "string" ? c.defaultModel : d.defaultModel,
+    modelMap,
+    supportsTools: typeof c.supportsTools === "boolean" ? c.supportsTools : d.supportsTools,
+    supportsVision: typeof c.supportsVision === "boolean" ? c.supportsVision : d.supportsVision,
+    reasoningStyle,
+    context,
+  };
+}
+
+function normalizeCoalChain(raw: unknown): GatewayId[] {
+  const existing = Array.isArray(raw) ? [...new Set(raw.filter(isGatewayId))] : [];
+  if (!existing.length) return [...GATEWAY_ORDER];
+  if (!existing.includes("custom")) {
+    const insertAt = existing.findIndex((g) => g === "apillmfree" || g === "chromeai");
+    if (insertAt >= 0) existing.splice(insertAt, 0, "custom");
+    else existing.push("custom");
+  }
+  return [...new Set([...existing, ...GATEWAY_ORDER])];
+}
+
+function customConfigChanged(a?: CustomProviderConfig, b?: CustomProviderConfig): boolean {
+  if (!a && !b) return false;
+  if (!a || !b) return true;
+  if (
+    a.enabled !== b.enabled
+    || a.name !== b.name
+    || a.baseUrl !== b.baseUrl
+    || (a.apiKey || "") !== (b.apiKey || "")
+    || a.defaultModel !== b.defaultModel
+    || a.supportsTools !== b.supportsTools
+    || a.supportsVision !== b.supportsVision
+    || a.reasoningStyle !== b.reasoningStyle
+    || a.context !== b.context
+  ) {
+    return true;
+  }
+  const mapA = a.modelMap || {};
+  const mapB = b.modelMap || {};
+  const keysA = Object.keys(mapA);
+  const keysB = Object.keys(mapB);
+  if (keysA.length !== keysB.length) return true;
+  return keysA.some((k) => mapA[k] !== mapB[k]);
+}
+
+function normalizeProvider(raw: Partial<Provider> | null | undefined): Provider {
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const map = src.map && typeof src.map === "object" && !Array.isArray(src.map) ? src.map : {};
+  const coalChain = normalizeCoalChain(src.coalChain);
+  const disabledGateways = Array.isArray(src.disabledGateways)
+    ? [...new Set(src.disabledGateways.filter(isGatewayId))]
+    : [];
+  const custom = normalizeCustomConfig(src.custom);
+  const customPresets = Array.isArray(src.customPresets)
+    ? src.customPresets
+        .filter((item) => item && typeof item === "object" && !Array.isArray(item))
+        .map((item) => normalizeCustomConfig(item))
+    : [];
+
+  return {
+    ...PROVIDER_DEFAULTS,
+    ...src,
+    key: typeof src.key === "string" ? src.key : PROVIDER_DEFAULTS.key,
+    imageModel: typeof src.imageModel === "string" && src.imageModel ? src.imageModel : PROVIDER_DEFAULTS.imageModel,
+    kiloKey: typeof src.kiloKey === "string" ? src.kiloKey : PROVIDER_DEFAULTS.kiloKey,
+    ovhKey: typeof src.ovhKey === "string" ? src.ovhKey : PROVIDER_DEFAULTS.ovhKey,
+    ovhAnon: typeof src.ovhAnon === "boolean" ? src.ovhAnon : PROVIDER_DEFAULTS.ovhAnon,
+    apillmfreeEnabled: typeof src.apillmfreeEnabled === "boolean" ? src.apillmfreeEnabled : PROVIDER_DEFAULTS.apillmfreeEnabled,
+    chromeAiEnabled: typeof src.chromeAiEnabled === "boolean" ? src.chromeAiEnabled : PROVIDER_DEFAULTS.chromeAiEnabled,
+    openrouterUseFree: typeof src.openrouterUseFree === "boolean" ? src.openrouterUseFree : PROVIDER_DEFAULTS.openrouterUseFree,
+    demoOnly: typeof src.demoOnly === "boolean" ? src.demoOnly : PROVIDER_DEFAULTS.demoOnly,
+    map,
+    disabledGateways,
+    coalChain,
+    custom,
+    customPresets,
+  };
+}
+
+export function getProvider(): Provider {
+  return normalizeProvider(readLS<Partial<Provider>>(PROVIDER_KEY, {}));
+}
+
+export function setProvider(patch: Partial<Provider>) {
+  const prev = getProvider();
+  const hasCustomPatch = Object.prototype.hasOwnProperty.call(patch, "custom");
+  const merged: Partial<Provider> = {
+    ...prev,
+    ...patch,
+    ...(hasCustomPatch
+      ? { custom: patch.custom ? { ...PROVIDER_DEFAULTS.custom!, ...patch.custom } : PROVIDER_DEFAULTS.custom }
+      : {}),
+  };
+  const next = normalizeProvider(merged);
+  if (prev.key !== next.key || prev.openrouterUseFree !== next.openrouterUseFree) clearGatewayAuthFailures("openrouter");
+  if (prev.kiloKey !== next.kiloKey) clearGatewayAuthFailures("kilo");
+  if (prev.ovhKey !== next.ovhKey || prev.ovhAnon !== next.ovhAnon) clearGatewayAuthFailures("ovh");
+  if (prev.apillmfreeEnabled !== next.apillmfreeEnabled) clearGatewayAuthFailures("apillmfree");
+  if (prev.chromeAiEnabled !== next.chromeAiEnabled) clearGatewayAuthFailures("chromeai");
+  if (hasCustomPatch && customConfigChanged(prev.custom, next.custom)) {
+    if (normalizeCustomBaseUrl(prev.custom?.baseUrl || "") !== normalizeCustomBaseUrl(next.custom?.baseUrl || "")) {
+      resetAllHealth("custom");
+    } else {
+      clearGatewayAuthFailures("custom");
+    }
+  }
+  writeLS(PROVIDER_KEY, next);
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(PROVIDER_KEY));
+}
 
 /* ─────────── hand-off from the marketing site ─────────── */
 export function setPendingPrompt(p: string) { if (p) ssSet("obsidian:prompt", p); }

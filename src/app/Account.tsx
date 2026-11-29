@@ -6,14 +6,30 @@ import {
   usePersisted, useMode, useThemes, logout, updateUser, updateEmail, applyTheme,
   saveCustomTheme, deleteCustomTheme, setThemeId, getProvider, setProvider, isDark,
   sanitizeBgImageUrl, sanitizeCssVarName, sanitizeCssVarValue, ssGet, ssDel, ssSet,
-  BUILTIN_THEMES, type User, type Mode, type Theme,
+  BUILTIN_THEMES, PROVIDER_DEFAULTS, PROVIDER_KEY, type Provider as ProviderConfig, type User, type Mode, type Theme,
 } from "../lib/store";
 import { Avatar, Icon, cx, cssVars, fmtSize, money, renderMarkdown, safeUrl } from "./ui";
 import { forgetHandle } from "../lib/mounts";
 import { useChatStore } from "../lib/chatStore";
 import { emptyMemory, normaliseMemory, type MemoryNotebook } from "../lib/memory";
 import { budgetFor, emptyUsage, monthKey, resetDate, type Chat, type Usage } from "./AppPage";
-import { COAL_MODELS, GATEWAYS, type GatewayId } from "../lib/gateways";
+import {
+  GATEWAYS,
+  OPENROUTER_FREE_EQUIVALENTS,
+  OVH_EQUIVALENTS,
+  chainFor,
+  gatewayHasAuth,
+  gatewayShortLabel,
+  getGatewayHealthSummary,
+  isChromeAiSupported,
+  isGatewayDisabled,
+  resetAllHealth,
+  sanitizeCustomBaseUrl,
+  subscribeHealth,
+  type CustomProviderConfig,
+  type GatewayId,
+} from "../lib/gateways";
+import { probeGateway, selectedRoute, type GatewayProbeResult } from "../lib/modelCatalog";
 
 const NAV: [string, string, string][] = [["profile", "user", "Profile"], ["appearance", "palette", "Appearance"], ["memory", "brain", "Memory"], ["privacy", "lock", "Privacy"], ["provider", "plug", "Model provider"], ["notifications", "bell", "Notifications"], ["trash", "trash2", "Trash"], ["usage", "creditCard", "Usage & plan"]];
 const go = (to: string) => (e: React.MouseEvent) => { e.preventDefault(); navigate(to); };
@@ -394,16 +410,103 @@ function Memory({ memory, setMemory }: { memory: MemoryNotebook; setMemory: (f: 
   </>);
 }
 
+type GatewayTestMap = Record<string, { state: "idle" | "testing" | "ok" | "error"; detail?: string; res?: GatewayProbeResult }>;
+const keepChromeTest = (prev: GatewayTestMap): GatewayTestMap => (prev.chromeai ? { chromeai: prev.chromeai } : {});
+
+const QUICK_CUSTOM_PRESETS: CustomProviderConfig[] = [
+  {
+    enabled: true,
+    name: "Groq",
+    baseUrl: "https://api.groq.com/openai/v1",
+    apiKey: "",
+    defaultModel: "llama-3.3-70b-versatile",
+    modelMap: {},
+    supportsTools: true,
+    supportsVision: false,
+    reasoningStyle: "none",
+    context: 131_072,
+  },
+  {
+    enabled: true,
+    name: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    apiKey: "",
+    defaultModel: "deepseek-chat",
+    modelMap: {},
+    supportsTools: true,
+    supportsVision: false,
+    reasoningStyle: "effort",
+    context: 128_000,
+  },
+  {
+    enabled: true,
+    name: "Together",
+    baseUrl: "https://api.together.xyz/v1",
+    apiKey: "",
+    defaultModel: "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+    modelMap: {},
+    supportsTools: true,
+    supportsVision: false,
+    reasoningStyle: "none",
+    context: 131_072,
+  },
+  {
+    enabled: true,
+    name: "Ollama (local)",
+    baseUrl: "http://localhost:11434/v1",
+    apiKey: "",
+    defaultModel: "llama3.2",
+    modelMap: {},
+    supportsTools: true,
+    supportsVision: false,
+    reasoningStyle: "none",
+    context: 128_000,
+  },
+];
+
 function Provider() {
-  const [p, setP] = useState(getProvider());
+  const [p, setP] = useState<ProviderConfig>(() => getProvider());
+  const [contextDraft, setContextDraft] = useState(() => String(p.custom?.context ?? 128_000));
   const [show, setShow] = useState<Record<string, boolean>>({});
   const [saved, setSaved] = useState(false);
-  const [tests, setTests] = useState<Record<string, { state: "idle" | "testing" | "ok" | "error"; detail?: string }>>({});
-  const save = (patch?: Partial<ReturnType<typeof getProvider>>) => {
+  const [tests, setTests] = useState<GatewayTestMap>({});
+  const [, setHealthTick] = useState(0);
+
+  useEffect(() => {
+    const syncProvider = () => setP(getProvider());
+    window.addEventListener(PROVIDER_KEY, syncProvider);
+    window.addEventListener("storage", syncProvider);
+    const unsubHealth = subscribeHealth(() => setHealthTick((t) => t + 1));
+    let alive = true;
+    void probeGateway("chromeai").then((res) => {
+      if (!alive) return;
+      setTests((t) => (t.chromeai ? t : { ...t, chromeai: { state: res.ok ? "ok" : "error", detail: res.detail, res } }));
+    });
+    return () => {
+      alive = false;
+      window.removeEventListener(PROVIDER_KEY, syncProvider);
+      window.removeEventListener("storage", syncProvider);
+      unsubHealth();
+    };
+  }, []);
+
+  const now = Date.now();
+  const chain = chainFor("flint", p);
+  const anyCooling = chain.some((id) => getGatewayHealthSummary(id, now).cooldownUntil > now);
+  useEffect(() => {
+    if (!anyCooling) return;
+    const id = window.setInterval(() => setHealthTick((t) => t + 1), 1000);
+    return () => clearInterval(id);
+  }, [anyCooling]);
+
+  const save = (patch?: Partial<ProviderConfig>) => {
     const next = { ...p, ...patch };
-    setP(next); setProvider(next); setSaved(true); setTimeout(() => setSaved(false), 1600);
+    setP(next);
+    setProvider(next);
+    setSaved(true);
+    window.setTimeout(() => setSaved(false), 1600);
   };
-  const chain = p.coalChain?.length ? p.coalChain : (["openrouter", "kilo", "ovh"] as const);
+
   const moveChain = (i: number, dir: -1 | 1) => {
     const next = [...chain];
     const j = i + dir;
@@ -411,71 +514,597 @@ function Provider() {
     [next[i], next[j]] = [next[j], next[i]];
     save({ coalChain: next });
   };
+
+  const toggleDisabled = (id: GatewayId) => {
+    const cur = new Set(p.disabledGateways || []);
+    if (cur.has(id)) cur.delete(id);
+    else cur.add(id);
+    save({ disabledGateways: [...cur] });
+  };
+
   const test = async (id: GatewayId) => {
     setTests((t) => ({ ...t, [id]: { state: "testing" } }));
-    const started = performance.now();
-    try {
-      const key = id === "openrouter" ? p.key : id === "kilo" ? p.kiloKey : p.ovhKey;
-      const res = await fetch(`${GATEWAYS[id].baseUrl}/models`, { headers: key?.trim() ? { Authorization: `Bearer ${key.trim()}` } : {} });
-      const body = await res.json().catch(() => null);
-      const count = Array.isArray(body?.data) ? body.data.length : Array.isArray(body) ? body.length : 0;
-      setTests((t) => ({ ...t, [id]: res.ok ? { state: "ok", detail: `${count || "reachable"} · ${Math.round(performance.now() - started)}ms` } : { state: "error", detail: `HTTP ${res.status}` } }));
-    } catch (e) {
-      setTests((t) => ({ ...t, [id]: { state: "error", detail: e instanceof Error ? e.message.slice(0, 80) : "Unreachable" } }));
-    }
+    const res = await probeGateway(id, { provider: p, updateHealth: true });
+    setTests((t) => ({
+      ...t,
+      [id]: {
+        state: res.ok ? "ok" : "error",
+        detail: res.detail,
+        res,
+      },
+    }));
   };
-  const keyField = (id: GatewayId, label: string, value: string, patch: (v: string) => void) => (
-    <div className="st-field" key={id}>
-      <div><label htmlFor={`st-key-${id}`} className="st-label">{label}</label><div className="st-hint">{GATEWAYS[id].note} {id !== "ovh" && <>Create one at <a href={GATEWAYS[id].keyUrl} target="_blank" rel="noopener noreferrer">{GATEWAYS[id].keyUrl.replace(/^https?:\/\//, "")}</a>.</>} The key stays in this browser.</div></div>
-      <div className="st-inputrow">
-        <input id={`st-key-${id}`} className="st-input mono" type={show[id] ? "text" : "password"} placeholder={id === "ovh" ? "Optional token" : "sk-…"} spellCheck={false} value={value} onChange={(e) => patch(e.target.value.trim())} />
-        <button type="button" className="btn-sm" aria-pressed={!!show[id]} aria-label={`${show[id] ? "Hide" : "Show"} ${label}`} onClick={() => setShow({ ...show, [id]: !show[id] })}><Icon n={show[id] ? "eyeOff" : "eye"} />{show[id] ? "Hide" : "Show"}</button>
-        <button type="button" className="btn-sm" onClick={() => void test(id)} disabled={tests[id]?.state === "testing"}>{tests[id]?.state === "testing" ? "Testing…" : "Test"}</button>
-        {tests[id]?.state === "ok" && <span className="badge ok">✓ {tests[id].detail}</span>}
-        {tests[id]?.state === "error" && <span className="badge err">{tests[id].detail}</span>}
+
+  const clearKeys = () => {
+    const baseCustom = p.custom || PROVIDER_DEFAULTS.custom!;
+    const next: ProviderConfig = {
+      ...getProvider(),
+      key: "",
+      kiloKey: "",
+      ovhKey: "",
+      ovhAnon: false,
+      openrouterUseFree: false,
+      demoOnly: false,
+      disabledGateways: [],
+      coalChain: [...(PROVIDER_DEFAULTS.coalChain || [])],
+      custom: { ...baseCustom, apiKey: "", enabled: false },
+    };
+    setP(next);
+    setProvider(next);
+    resetAllHealth();
+    setTests(keepChromeTest);
+  };
+
+  const customCfg: CustomProviderConfig = p.custom || PROVIDER_DEFAULTS.custom!;
+  useEffect(() => {
+    setContextDraft(String(customCfg.context ?? 128_000));
+  }, [customCfg.context]);
+  const patchCustom = (patch: Partial<CustomProviderConfig>, persist = false) => {
+    const nextCustom: CustomProviderConfig = { ...customCfg, ...patch };
+    if (persist) save({ custom: nextCustom });
+    else setP({ ...p, custom: nextCustom });
+  };
+  const customPresets = p.customPresets || [];
+  const saveCustomPreset = () => {
+    const label = customCfg.name.trim() || "Custom Preset";
+    const entry: CustomProviderConfig = { ...customCfg, name: label, enabled: true };
+    const nextPresets = [...customPresets.filter((x) => x.name.toLowerCase() !== label.toLowerCase()), entry];
+    save({ custom: entry, customPresets: nextPresets });
+  };
+  const applyPreset = (preset: CustomProviderConfig, keepKey = false) => {
+    const nextCustom: CustomProviderConfig = {
+      ...PROVIDER_DEFAULTS.custom!,
+      ...preset,
+      apiKey: keepKey ? customCfg.apiKey : (preset.apiKey ?? ""),
+      enabled: true,
+    };
+    setTests((prev) => {
+      const next = { ...prev };
+      delete next.custom;
+      return next;
+    });
+    save({ custom: nextCustom });
+  };
+  const deletePreset = (name: string) => {
+    save({ customPresets: customPresets.filter((x) => x.name !== name) });
+  };
+  const customUrlTrimmed = customCfg.baseUrl.trim();
+  const customUrlInvalid = !!customUrlTrimmed && !sanitizeCustomBaseUrl(customUrlTrimmed);
+  const discoveredCustomModels = tests.custom?.res?.discoveredModels || [];
+
+  const gatewayStatus = (id: GatewayId): { label: string; tone: "ok" | "warn" | "bad" | "muted"; detail?: string } => {
+    const summary = getGatewayHealthSummary(id, now);
+    const disabled = isGatewayDisabled(id, p);
+    const hasAuth = gatewayHasAuth(id, p);
+    const authRoute = summary.routes.find((r) => r.state !== "CLOSED" && r.lastFailureKind === "auth");
+    const billingRoute = summary.routes.find((r) => r.state !== "CLOSED" && r.lastFailureKind === "billing");
+    if (summary.corsBlocked) {
+      return { label: "CORS blocked", tone: "bad", detail: summary.routes.find((r) => r.corsBlocked)?.lastFailureMessage };
+    }
+    if (authRoute) {
+      return { label: "Auth error", tone: "bad", detail: authRoute.lastFailureMessage };
+    }
+    if (billingRoute) {
+      return { label: "Billing error", tone: "bad", detail: billingRoute.lastFailureMessage };
+    }
+    if ((summary.state === "OPEN" || summary.worstState === "OPEN") && summary.cooldownUntil > now) {
+      const secs = Math.max(1, Math.ceil((summary.cooldownUntil - now) / 1000));
+      return { label: `Cooldown ${secs}s`, tone: "warn", detail: summary.routes.find((r) => r.state === "OPEN")?.lastFailureMessage };
+    }
+    if (summary.state === "HALF_OPEN" || summary.worstState === "HALF_OPEN") {
+      return { label: "Recovering", tone: "warn" };
+    }
+    if (p.demoOnly) return { label: "Demo mode", tone: "muted" };
+    if (disabled) return { label: "Disabled", tone: "muted" };
+    if (id === "chromeai" && !isChromeAiSupported()) return { label: "Unavailable", tone: "muted" };
+    if (!hasAuth) return { label: "Not configured", tone: "muted" };
+    return { label: "Healthy", tone: "ok" };
+  };
+
+  const renderTestBadge = (id: GatewayId) => {
+    const t = tests[id];
+    if (!t || t.state === "idle" || t.state === "testing") return null;
+    return (
+      <span className={cx("pill-badge", t.state === "ok" ? "ok" : "bad")}>
+        {t.state === "ok" ? `✓ ${t.detail}` : t.detail}
+      </span>
+    );
+  };
+
+  const keyField = (id: GatewayId, label: string, value: string, patch: (v: string) => void) => {
+    const gw = GATEWAYS[id];
+    return (
+      <div className="st-field" key={id}>
+        <div>
+          <label htmlFor={`st-key-${id}`} className="st-label">{label}</label>
+          <div className="st-hint">
+            {gw.note}{" "}
+            {id !== "ovh" && (
+              <>
+                Create one at <a href={gw.keyUrl} target="_blank" rel="noopener noreferrer">{gw.keyUrl.replace(/^https?:\/\//, "")}</a>.{" "}
+              </>
+            )}
+            The key stays in this browser.
+          </div>
+          {!gw.corsSupported && (
+            <div className="st-hint mg-caveat" role="note">
+              <strong>Browser CORS caveat</strong> (<code>corsSupported: false</code>): {gw.caveat || "Direct browser requests are blocked without a CORS proxy."}
+            </div>
+          )}
+        </div>
+        <div className="st-inputrow">
+          <input
+            id={`st-key-${id}`}
+            className="st-input mono"
+            type={show[id] ? "text" : "password"}
+            placeholder={id === "ovh" ? "Optional OVHcloud token (400 RPM)" : "sk-…"}
+            spellCheck={false}
+            value={value}
+            onChange={(e) => patch(e.target.value.trim())}
+          />
+          <button type="button" className="btn-sm" aria-pressed={!!show[id]} aria-label={`${show[id] ? "Hide" : "Show"} ${label}`} onClick={() => setShow({ ...show, [id]: !show[id] })}>
+            <Icon n={show[id] ? "eyeOff" : "eye"} />{show[id] ? "Hide" : "Show"}
+          </button>
+          <button type="button" className="btn-sm" onClick={() => void test(id)} disabled={tests[id]?.state === "testing"}>
+            {tests[id]?.state === "testing" ? "Testing…" : "Test"}
+          </button>
+          {renderTestBadge(id)}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
+
+  const chromeAvail = tests.chromeai?.res?.availability;
+  const chromeTone = chromeAvail === "available" ? "ok" : chromeAvail === "downloadable" || chromeAvail === "downloading" ? "warn" : "bad";
+
   return (
-    <section className="st-section" id="provider"><h2>Model providers</h2>
-      <p className="st-lead">Not part of the original: this clone has no server, so replies come from your own keys. With no key configured, chats run in a scripted demo mode. Keys stay in this browser and are sent only to the gateway you chose.</p>
+    <section className="st-section" id="provider">
+      <h2>Model provider</h2>
+      <p className="st-lead">
+        Not part of the original: this clone has no server, so replies run directly from your browser. Keyless mode works out of the box via APILLMFree when enabled, or add your own OpenRouter / OVHcloud / Kilo key for frontier models and higher rate limits. Keys stay in this browser.
+      </p>
+
       <div className="st-card">
+        <div className="st-label">Free Keyless Providers</div>
+        <p className="st-hint">Run live AI in your browser without a BYOK key, or opt in to local/anonymous routes.</p>
+
+        <div className="toggle-row">
+          <div className="toggle-text">
+            <div className="toggle-title">
+              APILLMFree <span className="pill-badge ok" style={{ marginLeft: 6 }}>Default ON</span>
+            </div>
+            <div className="toggle-sub">{GATEWAYS.apillmfree.note}</div>
+            <div className="mg-inline-actions">
+              <button type="button" className="btn-sm" onClick={() => void test("apillmfree")} disabled={tests.apillmfree?.state === "testing"}>
+                {tests.apillmfree?.state === "testing" ? "Testing…" : "Test APILLMFree"}
+              </button>
+              {renderTestBadge("apillmfree")}
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            className="switch"
+            aria-label="Enable APILLMFree keyless provider"
+            checked={p.apillmfreeEnabled !== false}
+            onChange={(e) => save({ apillmfreeEnabled: e.target.checked })}
+          />
+        </div>
+
+        <div className="toggle-row">
+          <div className="toggle-text">
+            <div className="toggle-title">OVHcloud Anonymous (opt-in)</div>
+            <div className="toggle-sub">
+              No token needed, but live OVH headers enforce a strict <strong>1 req/year/model IP cap</strong> (despite 2 RPM docs). Add an OVHcloud token below for <strong>400 RPM</strong>.
+            </div>
+            <div className="mg-inline-actions">
+              <button type="button" className="btn-sm" onClick={() => void test("ovh")} disabled={tests.ovh?.state === "testing"}>
+                {tests.ovh?.state === "testing" ? "Testing…" : "Test OVHcloud"}
+              </button>
+              {renderTestBadge("ovh")}
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            className="switch"
+            aria-label="Allow anonymous OVHcloud calls"
+            checked={!!p.ovhAnon}
+            onChange={(e) => save({ ovhAnon: e.target.checked })}
+          />
+        </div>
+
+        <div className="toggle-row">
+          <div className="toggle-text">
+            <div className="toggle-title">Chrome Built-in AI (<code>LanguageModel</code>)</div>
+            <div className="toggle-sub">{GATEWAYS.chromeai.note}</div>
+            <div className="mg-inline-actions">
+              <button type="button" className="btn-sm" onClick={() => void test("chromeai")} disabled={tests.chromeai?.state === "testing"}>
+                {tests.chromeai?.state === "testing" ? "Checking…" : "Check device"}
+              </button>
+              {tests.chromeai && tests.chromeai.state !== "testing" && (
+                <span className={cx("pill-badge", chromeTone)}>{tests.chromeai.detail}</span>
+              )}
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            className="switch"
+            aria-label="Enable Chrome Built-in AI"
+            checked={!!p.chromeAiEnabled}
+            onChange={(e) => save({ chromeAiEnabled: e.target.checked })}
+          />
+        </div>
+
+        <label className="toggle-row">
+          <div className="toggle-text">
+            <div className="toggle-title">Use OpenRouter <code>:free</code> models</div>
+            <div className="toggle-sub">
+              Routes OpenRouter models through verified <code>:free</code> tool-capable models (e.g. <code>{OPENROUTER_FREE_EQUIVALENTS.flint}</code>, <code>openrouter/free</code>). Requires an OpenRouter API key.
+            </div>
+          </div>
+          <input type="checkbox" className="switch" checked={!!p.openrouterUseFree} onChange={(e) => save({ openrouterUseFree: e.target.checked })} />
+        </label>
+
+        <label className="toggle-row">
+          <div className="toggle-text">
+            <div className="toggle-title">Demo-only offline mode</div>
+            <div className="toggle-sub">Forces scripted offline demo replies and disables all live gateway requests.</div>
+          </div>
+          <input type="checkbox" className="switch" checked={!!p.demoOnly} onChange={(e) => save({ demoOnly: e.target.checked })} />
+        </label>
+      </div>
+
+      <div className="st-card" style={{ marginTop: 12 }}>
+        <div className="st-label">BYOK API Keys</div>
+        <p className="st-hint">Add your own key for frontier models, multimodal vision, and higher rate limits.</p>
         {keyField("openrouter", "OpenRouter API key", p.key, (v) => setP({ ...p, key: v }))}
         {keyField("kilo", "Kilo Gateway API key", p.kiloKey || "", (v) => setP({ ...p, kiloKey: v }))}
-        {keyField("ovh", "OVHcloud AI Endpoints token", p.ovhKey || "", (v) => setP({ ...p, ovhKey: v }))}
-        <label className="toggle-row" style={{ borderTop: "1px solid var(--stroke)", paddingTop: 12 }}>
-          <div className="toggle-text"><div className="toggle-title">Allow anonymous OVHcloud calls</div><div className="toggle-sub">No token needed, rate-limited to 2 requests per minute per model. Used as a last-resort fallback.</div></div>
-          <input type="checkbox" className="switch" checked={!!p.ovhAnon} onChange={(e) => save({ ovhAnon: e.target.checked })} />
-        </label>
+        {keyField("ovh", "OVHcloud AI Endpoints token (400 RPM)", p.ovhKey || "", (v) => setP({ ...p, ovhKey: v }))}
         <div className="st-row" style={{ marginTop: 4 }}>
           <button type="button" className="btn btn-primary st-save" onClick={() => save()}>{saved ? "Saved" : "Save providers"}</button>
-          <button type="button" className="btn-sm" onClick={() => { const next = getProvider(); setP({ ...next, key: "", kiloKey: "", ovhKey: "", ovhAnon: false, coalChain: ["openrouter", "kilo", "ovh"] }); setProvider({ ...next, key: "", kiloKey: "", ovhKey: "", ovhAnon: false, coalChain: ["openrouter", "kilo", "ovh"] }); }}>Clear all keys</button>
+          <button type="button" className="btn-sm" onClick={clearKeys}>Clear keys</button>
         </div>
       </div>
 
       <div className="st-card" style={{ marginTop: 12 }}>
-        <div className="st-label">Coal failover chain</div>
-        <p className="st-hint">Coal tries each gateway in order and shifts to the next one when a key is missing, a request fails, or a stream errors before any text arrives. A partially streamed reply is never duplicated.</p>
-        <div className="mg-chain">
-          {chain.map((id, i) => {
-            const usable = id === "openrouter" ? !!p.key?.trim() : id === "kilo" ? !!p.kiloKey?.trim() : (!!p.ovhKey?.trim() || !!p.ovhAnon);
-            return (
-              <span className={`chain-item${usable ? "" : " off"}`} key={id}>
-                <b>{i + 1}</b> {GATEWAYS[id].label} {usable ? <span className="badge ok">ready</span> : <span className="badge">no key</span>}
-                <button type="button" title="Move earlier" aria-label={`Move ${GATEWAYS[id].label} earlier`} onClick={() => moveChain(i, -1)} disabled={i === 0}>↑</button>
-                <button type="button" title="Move later" aria-label={`Move ${GATEWAYS[id].label} later`} onClick={() => moveChain(i, 1)} disabled={i === chain.length - 1}>↓</button>
+        <div className="toggle-row" style={{ paddingTop: 0 }}>
+          <div className="toggle-text">
+            <div className="toggle-title">Custom AI Provider (OpenAI-Compatible URL + API Key)</div>
+            <div className="toggle-sub">{GATEWAYS.custom.note}</div>
+          </div>
+          <input
+            type="checkbox"
+            className="switch"
+            aria-label="Enable custom OpenAI-compatible provider"
+            checked={!!customCfg.enabled}
+            onChange={(e) => patchCustom({ enabled: e.target.checked }, true)}
+          />
+        </div>
+
+        <div className="st-field" style={{ marginTop: 6 }}>
+          <div className="st-label">Quick presets &amp; saved profiles</div>
+          <div className="mg-presets">
+            {QUICK_CUSTOM_PRESETS.map((preset) => (
+              <button
+                key={preset.name}
+                type="button"
+                className={cx("btn-sm", { active: customCfg.baseUrl === preset.baseUrl })}
+                onClick={() => applyPreset(preset, customCfg.baseUrl === preset.baseUrl)}
+              >
+                {preset.name}
+              </button>
+            ))}
+            {customPresets.map((preset) => (
+              <span className="mg-preset-chip" key={`saved-${preset.name}`}>
+                <button type="button" className="btn-sm" onClick={() => applyPreset(preset, false)}>
+                  {preset.name}
+                </button>
+                <button
+                  type="button"
+                  className="mg-preset-del"
+                  title={`Delete preset ${preset.name}`}
+                  aria-label={`Delete preset ${preset.name}`}
+                  onClick={() => deletePreset(preset.name)}
+                >
+                  ×
+                </button>
               </span>
+            ))}
+          </div>
+        </div>
+
+        <div className="st-keyrow" style={{ marginTop: 10 }}>
+          <label htmlFor="st-custom-name" className="st-muted">Name</label>
+          <input
+            id="st-custom-name"
+            className="st-input"
+            placeholder="Custom Provider"
+            maxLength={80}
+            value={customCfg.name}
+            onChange={(e) => patchCustom({ name: e.target.value })}
+          />
+
+          <label htmlFor="st-custom-url" className="st-muted">Base URL</label>
+          <div>
+            <input
+              id="st-custom-url"
+              className="st-input mono"
+              type="url"
+              placeholder="https://api.openai.com/v1 or http://localhost:11434/v1"
+              spellCheck={false}
+              value={customCfg.baseUrl}
+              onChange={(e) => patchCustom({ baseUrl: e.target.value })}
+            />
+            {customUrlInvalid && (
+              <div className="st-hint" style={{ color: "var(--err)", marginTop: 4 }} role="alert">
+                Enter a valid <code>https://</code> URL (or <code>http://localhost</code> / <code>127.0.0.1</code> / <code>[::1]</code>) with no embedded credentials or query string.
+              </div>
+            )}
+          </div>
+
+          <label htmlFor="st-custom-key" className="st-muted">API Key</label>
+          <div className="st-inputrow">
+            <input
+              id="st-custom-key"
+              className="st-input mono"
+              type={show.custom ? "text" : "password"}
+              placeholder="Optional for local servers (e.g. Ollama)"
+              spellCheck={false}
+              value={customCfg.apiKey || ""}
+              onChange={(e) => patchCustom({ apiKey: e.target.value.trim() })}
+            />
+            <button type="button" className="btn-sm" aria-pressed={!!show.custom} aria-label={`${show.custom ? "Hide" : "Show"} Custom provider API key`} onClick={() => setShow({ ...show, custom: !show.custom })}>
+              <Icon n={show.custom ? "eyeOff" : "eye"} />{show.custom ? "Hide" : "Show"}
+            </button>
+          </div>
+
+          <label htmlFor="st-custom-model" className="st-muted">Default model</label>
+          <div className="st-inputrow">
+            <input
+              id="st-custom-model"
+              className="st-input mono"
+              placeholder="e.g. gpt-4o-mini, llama-3.3-70b-versatile, qwen2.5:14b"
+              spellCheck={false}
+              value={customCfg.defaultModel}
+              onChange={(e) => patchCustom({ defaultModel: e.target.value.trim() })}
+            />
+            <button type="button" className="btn-sm" onClick={() => void test("custom")} disabled={tests.custom?.state === "testing"}>
+              {tests.custom?.state === "testing" ? "Testing…" : "Test & Fetch Models"}
+            </button>
+            {renderTestBadge("custom")}
+          </div>
+        </div>
+
+        {discoveredCustomModels.length > 0 && (
+          <div className="mg-discovered">
+            <div className="st-hint" style={{ marginBottom: 6 }}>
+              Discovered {discoveredCustomModels.length} model{discoveredCustomModels.length === 1 ? "" : "s"} — click one to set Default Model:
+            </div>
+            <div className="mg-model-chips">
+              {discoveredCustomModels.slice(0, 48).map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={cx("mg-model-chip", { active: customCfg.defaultModel === id })}
+                  onClick={() => patchCustom({ defaultModel: id }, true)}
+                >
+                  {id}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="mg-custom-caps">
+          <label className="mg-cap-toggle">
+            <input type="checkbox" className="switch" checked={customCfg.supportsTools} onChange={(e) => patchCustom({ supportsTools: e.target.checked }, true)} />
+            <span>Supports tools</span>
+          </label>
+          <label className="mg-cap-toggle">
+            <input type="checkbox" className="switch" checked={customCfg.supportsVision} onChange={(e) => patchCustom({ supportsVision: e.target.checked }, true)} />
+            <span>Supports vision</span>
+          </label>
+          <label className="mg-cap-select">
+            <span className="st-muted">Reasoning</span>
+            <select
+              className="st-input"
+              aria-label="Custom provider reasoning style"
+              value={customCfg.reasoningStyle}
+              onChange={(e) => patchCustom({ reasoningStyle: e.target.value as CustomProviderConfig["reasoningStyle"] }, true)}
+            >
+              <option value="none">None</option>
+              <option value="think_prefill">Local &lt;think&gt; prefill</option>
+              <option value="effort">OpenAI effort (reasoning_effort)</option>
+              <option value="openrouter">OpenRouter style</option>
+            </select>
+          </label>
+          <label className="mg-cap-select">
+            <span className="st-muted">Context</span>
+            <input
+              type="number"
+              className="st-input mono"
+              aria-label="Custom provider context window"
+              min={1024}
+              step={1024}
+              value={contextDraft}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setContextDraft(raw);
+                const n = Number(raw);
+                if (raw.trim() !== "" && Number.isFinite(n) && n >= 1024) {
+                  patchCustom({ context: Math.round(n) });
+                }
+              }}
+              onBlur={() => {
+                const n = Number(contextDraft);
+                const committed = contextDraft.trim() !== "" && Number.isFinite(n) && n >= 1024
+                  ? Math.round(n)
+                  : (customCfg.context ?? 128_000);
+                setContextDraft(String(committed));
+                if (committed !== customCfg.context) patchCustom({ context: committed });
+              }}
+            />
+          </label>
+        </div>
+
+        <details className="mg-custom-map">
+          <summary className="st-hint" style={{ cursor: "pointer" }}>Per-model overrides (optional)</summary>
+          <div className="st-keyrow" style={{ marginTop: 8 }}>
+            {MODELS.map((m) => (
+              <Fragment key={`custom-${m.id}`}>
+                <label htmlFor={`st-cmap-${m.id}`} className="st-muted">{m.label}</label>
+                <input
+                  id={`st-cmap-${m.id}`}
+                  className="st-input mono"
+                  placeholder={customCfg.defaultModel || "Default model"}
+                  spellCheck={false}
+                  value={customCfg.modelMap?.[m.id] || ""}
+                  onChange={(e) => {
+                    const v = e.target.value.trim();
+                    const nextMap = { ...(customCfg.modelMap || {}) };
+                    if (v) nextMap[m.id] = v;
+                    else delete nextMap[m.id];
+                    patchCustom({ modelMap: nextMap });
+                  }}
+                />
+              </Fragment>
+            ))}
+          </div>
+        </details>
+
+        <div className="st-row" style={{ marginTop: 10 }}>
+          <button type="button" className="btn btn-primary st-save" onClick={() => save({ custom: customCfg })}>{saved ? "Saved" : "Save custom provider"}</button>
+          <button type="button" className="btn-sm" onClick={saveCustomPreset}>Save as preset</button>
+          <button type="button" className="btn-sm" onClick={() => save({ custom: { ...PROVIDER_DEFAULTS.custom! } })}>Reset custom</button>
+        </div>
+      </div>
+
+      <div className="st-card" style={{ marginTop: 12 }}>
+        <div className="mg-header-row">
+          <div>
+            <div className="st-label">Gateway Health &amp; Failover Chain</div>
+            <p className="st-hint" style={{ marginTop: 2 }}>
+              Failover order applies across <strong>all models</strong> (Nightlight, Graphite, Honey, Silver, Flint, Coal, and Opal). Each model tries enabled gateways in priority order and shifts before any tokens stream; partially streamed replies are never duplicated.
+            </p>
+          </div>
+          <button type="button" className="btn-sm mg-reset-btn" onClick={() => { resetAllHealth(); setTests(keepChromeTest); }}>
+            <Icon n="rotateCw" /> Reset circuit breakers
+          </button>
+        </div>
+
+        <div className="mg-pipeline" role="list" aria-label="Gateway failover chain">
+          {chain.map((id, i) => {
+            const gw = GATEWAYS[id];
+            const disabled = isGatewayDisabled(id, p);
+            const st = gatewayStatus(id);
+            const summary = getGatewayHealthSummary(id, now);
+            const gwLabel = id === "custom" && p.custom?.name?.trim() ? p.custom.name.trim() : gw.label;
+            const metaTags = [
+              gw.keyless ? "Keyless" : null,
+              gw.local ? "On-device" : null,
+              !gw.corsSupported ? "Browser CORS blocked" : null,
+            ].filter(Boolean);
+            const issueText = (st.detail && st.tone !== "ok" ? st.detail : null) || (!gw.corsSupported ? gw.caveat : null);
+            return (
+              <div className={cx("mg-gw-row", { off: disabled })} key={id} role="listitem">
+                <div className="mg-gw-left">
+                  <span className="mg-order">{String(i + 1).padStart(2, "0")}</span>
+                  <div className="mg-gw-info">
+                    <div className="mg-gw-title-line">
+                      <b>{gwLabel}</b>
+                      {metaTags.length > 0 && (
+                        <span className="mg-gw-meta">{metaTags.join(" · ")}</span>
+                      )}
+                    </div>
+                    {issueText && (
+                      <div className={cx("mg-gw-sub", { warn: st.tone === "warn", bad: st.tone === "bad" || !gw.corsSupported })}>
+                        {issueText}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="mg-gw-right">
+                  <div className="mg-gw-health">
+                    <span className={cx("mg-status-pill", st.tone)}>
+                      <span className="mg-status-dot" aria-hidden="true" />
+                      <span>{st.label}</span>
+                      {summary.routes.length > 0 && (
+                        <span className="mg-status-score" title={`Route health score: ${summary.avgScore}/100`}>
+                          {summary.avgScore}%
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <div className="mg-gw-ctrl">
+                    <div className="mg-stepper" role="group" aria-label={`Reorder ${gatewayShortLabel(id, p)}`}>
+                      <button type="button" title="Move earlier" aria-label={`Move ${gatewayShortLabel(id, p)} earlier`} onClick={() => moveChain(i, -1)} disabled={i === 0}>↑</button>
+                      <button type="button" title="Move later" aria-label={`Move ${gatewayShortLabel(id, p)} later`} onClick={() => moveChain(i, 1)} disabled={i === chain.length - 1}>↓</button>
+                    </div>
+                    <input
+                      type="checkbox"
+                      className="switch"
+                      title={disabled ? `Enable ${gatewayShortLabel(id, p)}` : `Disable ${gatewayShortLabel(id, p)}`}
+                      aria-label={`Enable ${gatewayShortLabel(id, p)}`}
+                      checked={!disabled}
+                      onChange={() => toggleDisabled(id)}
+                    />
+                  </div>
+                </div>
+              </div>
             );
           })}
         </div>
-        <p className="mg-note">Coal models: OpenRouter <code>{COAL_MODELS.openrouter}</code> → Kilo <code>{COAL_MODELS.kilo}</code> → OVHcloud <code>{COAL_MODELS.ovh}</code>. Other models use OpenRouter when configured, otherwise Kilo or OVHcloud equivalents.</p>
+
+        <div className="mg-routes-bar">
+          <span className="mg-routes-label">Active Flint routes</span>
+          <span className="mg-routes-items">
+            <span>OpenRouter <code>{selectedRoute("flint", "openrouter")}</code></span>
+            <span>OVHcloud <code>{OVH_EQUIVALENTS.flint}</code></span>
+            {gatewayHasAuth("custom", p) && <span>{gatewayShortLabel("custom", p)} <code>{selectedRoute("flint", "custom")}</code></span>}
+            <span>APILLMFree <code>free-ai</code></span>
+            <span>Chrome AI <code>gemini-nano</code></span>
+          </span>
+        </div>
       </div>
 
       <div className="st-card" style={{ marginTop: 12 }}>
         <div className="st-label">OpenRouter model mapping</div>
-        <p className="st-hint">Upstream OpenRouter model for each ϑbsidian model. Leave blank for the default shown. Kilo and OVHcloud have their own built-in mappings.</p>
-        <div className="st-keyrow">{MODELS.map((m) => <Fragment key={m.id}><label htmlFor={`st-map-${m.id}`} className="st-muted">{m.label}</label><input id={`st-map-${m.id}`} className="st-input mono" placeholder={m.openrouter} spellCheck={false} value={p.map[m.id] || ""} onChange={(e) => setP({ ...p, map: { ...p.map, [m.id]: e.target.value.trim() } })} /></Fragment>)}
-          <label htmlFor="st-img-model" className="st-muted">Images</label><select id="st-img-model" className="st-input" value={p.imageModel} onChange={(e) => setP({ ...p, imageModel: e.target.value })}><option value="flux">FLUX</option><option value="turbo">FLUX turbo</option><option value="kontext">FLUX Kontext</option></select></div>
+        <p className="st-hint">
+          Upstream OpenRouter model for each ϑbsidian model. Leave blank for the default shown.{p.openrouterUseFree ? " Custom overrides here take precedence over :free routing." : " Other gateways use their built-in capability-aware equivalents."}
+        </p>
+        <div className="st-keyrow">
+          {MODELS.map((m) => (
+            <Fragment key={m.id}>
+              <label htmlFor={`st-map-${m.id}`} className="st-muted">{m.label}</label>
+              <input id={`st-map-${m.id}`} className="st-input mono" placeholder={m.openrouter} spellCheck={false} value={p.map[m.id] || ""} onChange={(e) => setP({ ...p, map: { ...p.map, [m.id]: e.target.value.trim() } })} />
+            </Fragment>
+          ))}
+          <label htmlFor="st-img-model" className="st-muted">Images</label>
+          <select id="st-img-model" className="st-input" value={p.imageModel} onChange={(e) => setP({ ...p, imageModel: e.target.value })}>
+            <option value="flux">FLUX</option>
+            <option value="turbo">FLUX turbo</option>
+            <option value="kontext">FLUX Kontext</option>
+          </select>
+        </div>
         <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
           <button type="button" className="btn btn-primary st-save" onClick={() => save()}>{saved ? "Saved" : "Save mapping"}</button>
           <button type="button" className="btn-sm" onClick={() => save({ map: {} })}>Reset defaults</button>

@@ -1,5 +1,5 @@
-import { MODELS, EFFORTS } from "./content";
-import { getCustomThemes, getProvider, getThemeId, saveCustomTheme, sanitizeCssVarName, sanitizeCssVarValue, sanitizeTheme } from "./store";
+import { DEFAULT_MODEL, EFFORTS, MODELS } from "./content";
+import { getCustomThemes, getProvider, getThemeId, saveCustomTheme, sanitizeCssVarName, sanitizeCssVarValue, sanitizeTheme, type Provider } from "./store";
 import { runJavaScript, runPython, sanitizeWorkspacePath } from "./sandbox";
 import { buildDocxBase64, buildPptxBase64, buildXlsxBase64, type DocSpec, type SheetSpec, type SlideSpec } from "./office";
 import {
@@ -10,8 +10,26 @@ import {
   type MemoryNotebook,
 } from "./memory";
 import { findSkill, skillCatalogLine } from "./skills";
-import { cachedModelInfo } from "./modelCatalog";
-import { GATEWAYS, candidatesFor, type Candidate, type GatewayId } from "./gateways";
+import {
+  GATEWAYS,
+  candidatesFor,
+  gatewayShortLabel,
+  hasUsableRoute,
+  isChromeAiSupported,
+  parseRetryAfterMs,
+  rankedCandidatesFor,
+  recordFailure,
+  recordSuccess,
+  resolveGatewayModel,
+  sanitizeCustomBaseUrl,
+  shouldTripForRetryAfter,
+  tripBreaker,
+  type Candidate,
+  type FailureKind,
+  type GatewayId,
+} from "./gateways";
+import { getEffectiveGatewayEndpoint } from "./modelCatalog";
+import { ChromeAiError, streamChromeAi } from "./chromeAi";
 
 /* ───────── types shared with the UI ───────── */
 export interface AFile {
@@ -36,23 +54,85 @@ export type Block =
   | { type: "image"; path: string; url: string; prompt: string; loading?: boolean }
   | { type: "error"; text: string };
 export interface Attachment { name: string; type: string; size: number; data: string /* extracted text or image data URL */; raw?: string /* original file as base64 */ }
-export interface Msg { id: string; role: "user" | "assistant"; blocks: Block[]; text: string; attachments?: Attachment[]; cost?: number; model?: string; effort?: string; gateway?: string; tokens?: { in: number; out: number }; at: number; partial?: boolean; sources?: { title: string; url: string }[] }
+export type ErrorCode =
+  | "auth"
+  | "billing"
+  | "cors_or_network"
+  | "rate_limit"
+  | "unsupported_param"
+  | "timeout"
+  | "stall"
+  | "server"
+  | "empty_stream"
+  | "network";
+export interface FailoverAttempt {
+  gateway: GatewayId;
+  model: string;
+  status?: number;
+  code?: ErrorCode;
+  message: string;
+}
+export interface RunMeta {
+  cost: number;
+  tokens: { in: number; out: number };
+  contextTokens?: number;
+  contextWindow?: number;
+  gateway?: GatewayId;
+  upstreamModel?: string;
+  failovers?: GatewayId[];
+  attempts?: FailoverAttempt[];
+  anonymous?: boolean;
+  usageMeasured?: boolean;
+  ttftMs?: number;
+  latencyMs?: number;
+  mode?: "live" | "demo";
+}
+export interface Msg {
+  id: string;
+  role: "user" | "assistant";
+  blocks: Block[];
+  text: string;
+  attachments?: Attachment[];
+  cost?: number;
+  model?: string;
+  effort?: string;
+  gateway?: string;
+  tokens?: { in: number; out: number };
+  at: number;
+  partial?: boolean;
+  sources?: { title: string; url: string }[];
+  upstreamModel?: string;
+  failovers?: GatewayId[];
+  anonymous?: boolean;
+  usageMeasured?: boolean;
+  ttftMs?: number;
+  latencyMs?: number;
+  mode?: "live" | "demo";
+  contextTokens?: number;
+  contextWindow?: number;
+}
 export interface Ctx {
   files: Record<string, AFile>;
   memory: MemoryNotebook;
-  model: string; effort: string;
+  model: string;
+  effort: string;
   signal: AbortSignal;
-  onUpdate: (blocks: Block[], partialText: string, meta?: { cost: number; tokens: { in: number; out: number }; gateway?: GatewayId }) => void;
+  onUpdate: (blocks: Block[], partialText: string, meta?: RunMeta) => void;
   onFile: (f: AFile) => void;
   onMemoryChange: (next: MemoryNotebook) => void;
   searchHistory?: (query: string) => string;
   onAsk?: (id: string, questions: QuestionItem[]) => Promise<string>;
   drainSteer?: () => string[];
 }
-export interface Result { blocks: Block[]; text: string; cost: number; tokens: { in: number; out: number }; sources?: { title: string; url: string }[]; gateway?: GatewayId; failovers?: GatewayId[] }
+export interface Result extends RunMeta {
+  blocks: Block[];
+  text: string;
+  sources?: { title: string; url: string }[];
+}
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 export const extOf = (p: string) => (p.split(".").pop() || "").toLowerCase();
+const nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
 /* ───────── tools ───────── */
 const TOOLS = [
@@ -105,23 +185,26 @@ Workspace files: ${files.length ? files.join(", ") : "(none)"}`;
 }
 
 const LABELS: Record<string, (a: Record<string, unknown>) => string> = {
-  load_capability: (a) => `Loaded skill · ${a.name}`,
-  read_skill_file: (a) => `Read skill file · ${a.skill}/${a.path}`,
-  write_file: (a) => `Wrote ${a.path}`, read_file: (a) => `Read ${a.path}`, list_files: () => "Listed files",
+  load_capability: (a) => `Loaded skill · ${a.name || "skill"}`,
+  read_skill_file: (a) => `Read skill file · ${a.skill || ""}/${a.path || ""}`,
+  write_file: (a) => `Wrote ${a.path || "file"}`,
+  read_file: (a) => `Read ${a.path || "file"}`,
+  list_files: () => "Listed files",
   create_presentation: (a) => `Built ${a.filename || "deck.pptx"}`,
   create_spreadsheet: (a) => `Built ${a.filename || "workbook.xlsx"}`,
   create_document: (a) => `Wrote ${a.filename || "document.docx"}`,
-  run_python: () => "Ran Python", run_javascript: () => "Ran JavaScript",
-  web_search: (a) => `Searched the web · “${a.query}”`,
-  web_fetch: (a) => `Read ${String(a.url || "").replace(/^https?:\/\//, "").slice(0, 60)}`,
+  run_python: () => "Ran Python",
+  run_javascript: () => "Ran JavaScript",
+  web_search: (a) => `Searched the web · “${a.query || ""}”`,
+  web_fetch: (a) => `Read ${String(a.url || "").replace(/^https?:\/\//, "").slice(0, 60) || "page"}`,
   generate_image: (a) => `Generated image ${a.filename || ""}`.trim(),
-  create_theme: (a) => `Created theme “${a.name}”`,
+  create_theme: (a) => `Created theme “${a.name || "custom"}”`,
   theme_edit: (a) => `Updated theme token ${a.token || ""}`.trim(),
   write_memory: (a) => `Updated memory · ${a.file || "MEMORY.md"}`,
   read_memory: (a) => (a.file ? `Read memory · ${a.file}` : "Read memory"),
-  search_memory: (a) => `Searched memory · “${a.query}”`,
+  search_memory: (a) => `Searched memory · “${a.query || ""}”`,
   delete_memory: (a) => `Removed memory · ${a.file || "MEMORY.md"}`,
-  search_conversation_history: (a) => `Searched past chats · “${a.query}”`,
+  search_conversation_history: (a) => `Searched past chats · “${a.query || ""}”`,
   ask_user: () => "Asked a quick question",
 };
 const ICONS: Record<string, string> = {
@@ -138,23 +221,87 @@ export const toolIcon = (n: string) => ICONS[n] || "wrench";
 const encodeQuery = (s: string) =>
   encodeURIComponent(s).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
 
-async function jina(url: string, signal: AbortSignal) {
+function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  signal: AbortSignal,
+  timeoutMs: number
+): Promise<Response> {
+  if (signal.aborted) return Promise.reject(new Error("Stopped."));
+  const ac = new AbortController();
+  let timedOut = false;
+  const onAbort = () => ac.abort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ac.abort();
+  }, Math.max(1_000, timeoutMs));
+
+  return fetch(url, { ...init, signal: ac.signal })
+    .catch((err) => {
+      if (signal.aborted) throw new Error("Stopped.");
+      if (timedOut) throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
+      throw err;
+    })
+    .finally(() => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+    });
+}
+
+async function readErrorSnippet(res: Response): Promise<string> {
+  const txt = await res.text().catch(() => "");
+  if (!txt) return `HTTP ${res.status}`;
+  try {
+    const j = JSON.parse(txt) as { readableMessage?: string; message?: string; detail?: string; error?: { message?: string } | string };
+    const msg = j?.readableMessage || (typeof j?.error === "object" ? j.error?.message : j?.error) || j?.detail || j?.message;
+    if (msg) return String(msg).slice(0, 180);
+  } catch {
+    /* non-JSON */
+  }
+  return `HTTP ${res.status}: ${txt.replace(/\s+/g, " ").trim().slice(0, 140)}`;
+}
+
+const JINA_TIMEOUT_MS = 15_000;
+
+async function jina(url: string, signal: AbortSignal): Promise<string> {
   let parsed: URL;
   try { parsed = new URL(url.trim()); } catch { throw new Error("Invalid URL."); }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("Only http:// and https:// URLs are supported.");
   }
-  const r = await fetch("https://r.jina.ai/", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url: parsed.href }),
-    signal,
-  });
-  if (r.ok) return await r.text();
-  const g = await fetch("https://r.jina.ai/" + parsed.href, { signal });
-  if (!g.ok) throw new Error(`Fetch failed (${g.status})`);
-  return await g.text();
+
+  let postErr: Error | null = null;
+  try {
+    const r = await fetchWithTimeout(
+      "https://r.jina.ai/",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: parsed.href }),
+      },
+      signal,
+      JINA_TIMEOUT_MS
+    );
+    if (r.ok) return await r.text();
+    postErr = new Error(await readErrorSnippet(r));
+  } catch (e) {
+    if (signal.aborted) throw e;
+    postErr = e instanceof Error ? e : new Error(String(e));
+  }
+
+  const encoded = encodeURIComponent(parsed.href);
+  try {
+    const g = await fetchWithTimeout(`https://r.jina.ai/${encoded}`, { method: "GET" }, signal, JINA_TIMEOUT_MS);
+    if (g.ok) return await g.text();
+    throw new Error(`Fetch failed (${await readErrorSnippet(g)})`);
+  } catch (e) {
+    if (signal.aborted) throw e;
+    const getMsg = e instanceof Error ? e.message : String(e);
+    throw new Error(postErr ? `Fetch failed (${postErr.message}; GET fallback: ${getMsg})` : `Fetch failed (${getMsg})`);
+  }
 }
+
 function cleanResultUrl(raw: string): string {
   try {
     const u = new URL(raw);
@@ -173,53 +320,174 @@ function cleanResultUrl(raw: string): string {
   } catch { /* keep the original */ }
   return raw;
 }
+
+function parseJinaSearchMarkdown(md: string): { title: string; url: string; snippet: string }[] {
+  const out: { title: string; url: string; snippet: string }[] = [];
+  const seen = new Set<string>();
+  const re = /(?:^|\n)\s*(?:\d+\.\s*)?(?:#{2,3}\s+)?\[([^\]]{2,180})\]\((https?:\/\/[^)\s]+)\)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(md)) && out.length < 8) {
+    const url = cleanResultUrl(m[2]);
+    if (!/^https?:\/\//.test(url) || /(?:duckduckgo|bing)\.com\/(?:search|ck|images|videos|l\/)/.test(url) || seen.has(url)) continue;
+    const title = m[1].replace(/[*_]/g, "").trim();
+    if (!title || /^(image \d+|read more|next|previous|sign in|log in)$/i.test(title)) continue;
+    seen.add(url);
+    const rest = md.slice(m.index + m[0].length);
+    const nextStop = rest.search(/\n\s*(?:\d+\.\s*(?:\[[^\]]*\]\(https?:\/\/|#{2,3}\s+\[)|#{2,3}\s+\[)/);
+    const rawBlock = rest.slice(0, nextStop >= 0 ? nextStop : 700)
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+      .replace(/\[Read more\]\([^)]*\)/gi, "")
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, (_, lbl) => lbl)
+      .replace(/\*+/g, " ")
+      .replace(/[#*>_|]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    let host = "";
+    try { host = new URL(url).hostname.replace(/^www\./, ""); } catch { /* ignore */ }
+    const cleanSnippet = (host && rawBlock.toLowerCase().startsWith(host.toLowerCase())
+      ? rawBlock.replace(/^\S+\s*/, "")
+      : rawBlock
+    ).replace(/(?:…|\.{3})\s*Read more\s*$/i, "").trim();
+    out.push({ title, url, snippet: cleanSnippet.slice(0, 220) });
+  }
+  return out;
+}
+
 export async function webSearch(q: string, signal: AbortSignal): Promise<{ title: string; url: string; snippet: string }[]> {
+  const query = q.trim();
+  if (!query) throw new Error("Search query cannot be empty.");
+
   const engines = [
-    { base: "https://html.duckduckgo.com/html/?q=", query: q },
+    { name: "DuckDuckGo", base: "https://html.duckduckgo.com/html/?q=", query },
     // Bing via r.jina.ai can mis-handle apostrophes in queries; normalize as fallback
-    { base: "https://www.bing.com/search?q=", query: q.replace(/'/g, "") },
+    { name: "Bing", base: "https://www.bing.com/search?q=", query: query.replace(/'/g, "") },
   ];
+  const failures: string[] = [];
+
   for (const eng of engines) {
     try {
       const md = await jina(eng.base + encodeQuery(eng.query), signal);
-      if (/complete the following challenge|Verifying you're not a bot|unusual traffic/i.test(md)) continue;
-      const out: { title: string; url: string; snippet: string }[] = [];
-      const seen = new Set<string>();
-      const re = /(?:^|\n)\s*(?:\d+\.\s*)?##\s+\[([^\]]{2,180})\]\((https?:\/\/[^)\s]+)\)/g;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(md)) && out.length < 8) {
-        const url = cleanResultUrl(m[2]);
-        if (!/^https?:\/\//.test(url) || /(?:duckduckgo|bing)\.com\/(?:search|ck|images|videos|l\/)/.test(url) || seen.has(url)) continue;
-        const title = m[1].replace(/[*_]/g, "").trim();
-        if (!title || /^(image \d+|read more)$/i.test(title)) continue;
-        seen.add(url);
-        const rest = md.slice(m.index + m[0].length);
-        const nextStop = rest.search(/\n\s*(?:\d+\.\s*(?:\[[^\]]*\]\(https?:\/\/|##\s+\[)|##\s+\[)/);
-        const rawBlock = rest.slice(0, nextStop >= 0 ? nextStop : 700)
-          .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-          .replace(/\[Read more\]\([^)]*\)/gi, "")
-          .replace(/\[([^\]]*)\]\([^)]*\)/g, (_, lbl) => lbl)
-          .replace(/\*+/g, " ")
-          .replace(/[#*>_|]/g, " ")
-          .replace(/\s+/g, " ")
-          .trim();
-        let host = "";
-        try { host = new URL(url).hostname.replace(/^www\./, ""); } catch { /* ignore */ }
-        const cleanSnippet = (host && rawBlock.toLowerCase().startsWith(host.toLowerCase())
-          ? rawBlock.replace(/^\S+\s*/, "")
-          : rawBlock
-        ).replace(/(?:…|\.{3})\s*Read more\s*$/i, "").trim();
-        out.push({ title, url, snippet: cleanSnippet.slice(0, 220) });
+      if (/complete the following challenge|Verifying you're not a bot|unusual traffic|429 Too Many Requests/i.test(md)) {
+        failures.push(`${eng.name} via r.jina.ai blocked by anti-bot challenge`);
+        continue;
       }
+      const out = parseJinaSearchMarkdown(md);
       if (out.length) return out;
+      failures.push(`${eng.name} returned no parseable results`);
     } catch (e) {
       if (signal.aborted) throw e;
+      failures.push(`${eng.name}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
-  return [];
+
+  // Fallback to live CORS-enabled JSON search endpoint when r.jina.ai is empty or blocked.
+  try {
+    const res = await fetchWithTimeout(
+      `https://freeserp.ai/api.php?q=${encodeQuery(query)}`,
+      { method: "GET" },
+      signal,
+      15_000
+    );
+    if (!res.ok) {
+      failures.push(`freeserp.ai returned ${await readErrorSnippet(res)}`);
+    } else {
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        results?: Array<{
+          title?: string;
+          url?: string;
+          domain?: string;
+          snippet?: string;
+          ai_summary?: string;
+          description?: string;
+        }>;
+      };
+      if (data?.error) {
+        failures.push(`freeserp.ai: ${data.error}`);
+      } else if (Array.isArray(data?.results)) {
+        const out: { title: string; url: string; snippet: string }[] = [];
+        const seen = new Set<string>();
+        for (const item of data.results) {
+          const url = typeof item?.url === "string" && /^https?:\/\//i.test(item.url)
+            ? item.url
+            : (typeof item?.domain === "string" && item.domain ? `https://${item.domain}` : "");
+          if (!url || seen.has(url)) continue;
+          seen.add(url);
+          const title = String(item?.title || item?.domain || url).trim();
+          const snippet = String(item?.snippet || item?.ai_summary || item?.description || "").replace(/\s+/g, " ").trim().slice(0, 220);
+          out.push({ title, url, snippet });
+          if (out.length >= 8) break;
+        }
+        if (out.length) return out;
+        if (data.ok) return [];
+        failures.push("freeserp.ai returned 0 results");
+      } else {
+        failures.push("freeserp.ai returned invalid JSON");
+      }
+    }
+  } catch (e) {
+    if (signal.aborted) throw e;
+    failures.push(`freeserp.ai: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  throw new Error(`Web search failed (${failures.join("; ")}).`);
 }
+
 export function imageUrl(prompt: string, w = 1024, h = 1024, model = "flux") {
-  return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${w}&height=${h}&model=${model}&nologo=true&seed=${Math.floor(Math.random() * 1e6)}`;
+  const safeW = Math.max(256, Math.min(2048, Math.round(Number(w) || 1024)));
+  const safeH = Math.max(256, Math.min(2048, Math.round(Number(h) || 1024)));
+  return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${safeW}&height=${safeH}&model=${encodeURIComponent(model || "flux")}&nologo=true&seed=${Math.floor(Math.random() * 1e6)}`;
+}
+
+async function loadImageViaElement(url: string, signal: AbortSignal, timeoutMs = 45_000): Promise<void> {
+  if (signal.aborted) throw new Error("Stopped.");
+  if (typeof Image === "undefined") {
+    throw new Error("Image rendering requires a browser environment.");
+  }
+  await new Promise<void>((res, rej) => {
+    const im = new Image();
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      im.onload = null;
+      im.onerror = null;
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      im.src = "";
+      rej(new Error("Stopped."));
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      im.src = "";
+      rej(new Error(`Image generation timed out after ${Math.round(timeoutMs / 1000)}s.`));
+    }, timeoutMs);
+    signal.addEventListener("abort", onAbort, { once: true });
+    im.onload = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (im.naturalWidth < 32 || im.naturalHeight < 32) {
+        rej(new Error("Image service returned an empty or broken preview."));
+        return;
+      }
+      res();
+    };
+    im.onerror = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rej(new Error("Image generation failed (upstream returned 503/403 or blocked preview)."));
+    };
+    // Omit crossOrigin so <img> avoids CORS/Turnstile preflight failures.
+    im.src = url;
+  });
 }
 
 function safeToolPath(raw: unknown, fallback: string): string {
@@ -323,49 +591,54 @@ async function execTool(name: string, args: Record<string, unknown>, ctx: Ctx, b
     }
     case "web_search": {
       const res = await webSearch(String(args.query || ""), ctx.signal);
-      block.detail = `${res.length} results`; block.output = res.map((r) => `${r.title}\n${r.url}`).join("\n\n");
-      return res.length ? res.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet}`).join("\n") : "No results.";
+      block.detail = `${res.length} results`;
+      block.output = res.length
+        ? res.map((r) => `${r.title}\n${r.url}`).join("\n\n")
+        : "No matching web results found.";
+      return res.length
+        ? res.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet}`).join("\n")
+        : "No matching web results found.";
     }
     case "web_fetch": {
       const t = await jina(String(args.url || ""), ctx.signal);
-      block.detail = `${Math.round(t.length / 1000)}k chars`; block.output = t.slice(0, 1200);
+      block.detail = t.length < 1000
+        ? `${t.length} chars`
+        : `${(t.length / 1000).toFixed(1).replace(/\.0$/, "")}k chars`;
+      block.output = t.slice(0, 1200);
       return t.slice(0, 20000);
     }
     case "generate_image": {
       if (ctx.signal.aborted) throw new Error("Stopped.");
-      const w = Number(args.width) || 1024, h = Number(args.height) || 1024;
-      const prompt = String(args.prompt || "");
-      const url = imageUrl(prompt, w, h, getProvider().imageModel || "flux");
+      const w = Math.max(256, Math.min(2048, Math.round(Number(args.width) || 1024)));
+      const h = Math.max(256, Math.min(2048, Math.round(Number(args.height) || 1024)));
+      const prompt = String(args.prompt || "").trim();
+      if (!prompt) throw new Error("Image prompt cannot be empty.");
+      const preferredModel = getProvider().imageModel || "flux";
       const path = safeToolPath(String(args.filename || `image-${uid()}.png`).replace(/[^\w.-]/g, "_"), `image-${uid()}.png`);
-      await new Promise<void>((res, rej) => {
-        const im = new Image();
-        let settled = false;
-        const cleanup = () => {
-          clearTimeout(timer);
-          ctx.signal.removeEventListener("abort", onAbort);
-          im.onload = null;
-          im.onerror = null;
-        };
-        const onAbort = () => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          im.src = "";
-          rej(new Error("Stopped."));
-        };
-        const timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          im.src = "";
-          rej(new Error("Image generation timed out."));
-        }, 45_000);
-        ctx.signal.addEventListener("abort", onAbort, { once: true });
-        im.onload = () => { if (!settled) { settled = true; cleanup(); res(); } };
-        im.onerror = () => { if (!settled) { settled = true; cleanup(); rej(new Error("Image generation failed")); } };
-        im.src = url;
-      });
-      const f: AFile = { path, url, size: 0, updated: Date.now() }; ctx.files[path] = f; ctx.onFile(f); block.files = [path]; block.detail = `${w}×${h}`;
+
+      let url = imageUrl(prompt, w, h, preferredModel);
+      try {
+        await loadImageViaElement(url, ctx.signal, 45_000);
+      } catch (firstErr) {
+        if (ctx.signal.aborted) throw firstErr;
+        // Retry once (falling back to flux if a custom image model failed or hit 503).
+        const fallbackModel = preferredModel !== "flux" ? "flux" : preferredModel;
+        url = imageUrl(prompt, w, h, fallbackModel);
+        try {
+          await sleep(400, ctx.signal);
+          await loadImageViaElement(url, ctx.signal, 45_000);
+        } catch (secondErr) {
+          if (ctx.signal.aborted) throw secondErr;
+          const msg = secondErr instanceof Error ? secondErr.message : String(secondErr);
+          throw new Error(`${msg} You can retry or create a custom SVG illustration via write_file instead.`);
+        }
+      }
+
+      const f: AFile = { path, url, size: 0, updated: Date.now() };
+      ctx.files[path] = f;
+      ctx.onFile(f);
+      block.files = [path];
+      block.detail = `${w}×${h}`;
       return `Image saved as ${path}. It is shown to the user.`;
     }
     case "create_theme": {
@@ -464,18 +737,38 @@ async function execTool(name: string, args: Record<string, unknown>, ctx: Ctx, b
   }
 }
 
-/* ───────── Streaming agent loop with multi-gateway failover ───────── */
+/* ───────── Streaming agent loop with multi-gateway routing & circuit breaker ───────── */
 type ORMsg = { role: string; content: unknown; tool_calls?: unknown[]; tool_call_id?: string; name?: string };
-export function hasKey() {
+
+/** Returns true ONLY when an explicit user API key/token is configured (OpenRouter, Kilo, OVH, or keyed Custom provider). */
+export function hasKey(): boolean {
   const p = getProvider();
-  return !!(p.key?.trim() || p.kiloKey?.trim() || p.ovhKey?.trim() || p.ovhAnon);
+  const hasCustomKey = !!(
+    p.custom?.enabled
+    && sanitizeCustomBaseUrl(p.custom.baseUrl || "")
+    && p.custom.defaultModel?.trim()
+    && p.custom.apiKey?.trim()
+  );
+  return !!(p.key?.trim() || p.kiloKey?.trim() || p.ovhKey?.trim() || hasCustomKey);
+}
+
+/** Returns true when live inference (keyed or keyless/local) is enabled and routable for the given model. */
+export function hasLiveRoute(modelId?: string): boolean {
+  const p = getProvider();
+  return !p.demoOnly && hasUsableRoute(modelId || DEFAULT_MODEL, p);
 }
 
 /* Deterministic context compaction: estimate tokens, keep the newest messages that fit. */
 export function compactHistory(history: Msg[], window: number): Msg[] {
   if (history.length <= 6) return history;
   const max = Math.floor(window * 0.55);
-  const est = (m: Msg) => m.text.length / 4 + (m.attachments?.length || 0) * 1500;
+  const est = (m: Msg) => {
+    const attTokens = (m.attachments || []).reduce((sum, a) => {
+      if (a.type.startsWith("image/")) return sum + 1500;
+      return sum + Math.ceil(Math.min(a.data.length, 30_000) / 4);
+    }, 0);
+    return Math.ceil(m.text.length / 4) + attTokens;
+  };
   const total = history.reduce((sum, m) => sum + est(m), 0);
   if (total <= max) return history;
   const kept: Msg[] = [];
@@ -488,128 +781,540 @@ export function compactHistory(history: Msg[], window: number): Msg[] {
   }
   const dropped = history.length - kept.length;
   if (!dropped) return history;
-  const marker: Msg = { id: "compaction", role: "user", blocks: [], text: `[Context compacted: dropped ${dropped} earlier message(s) to fit the model context window.]`, at: 0 };
+  const marker: Msg = {
+    id: "compaction",
+    role: "user",
+    blocks: [],
+    text: `[Context compacted: dropped ${dropped} earlier message(s) to fit the model context window.]`,
+    at: 0,
+  };
   return [marker, ...kept];
 }
 
-const TRANSIENT = new Set([408, 409, 425, 429, 500, 502, 503, 504, 522, 524, 529]);
-function sleep(ms: number) { return new Promise<void>((r) => setTimeout(r, ms)); }
-function keyFor(gateway: GatewayId): string {
-  const p = getProvider();
-  return (gateway === "openrouter" ? p.key : gateway === "kilo" ? p.kiloKey : p.ovhKey)?.trim() || "";
-}
-function gatewayLabel(gateway: GatewayId) { return GATEWAYS[gateway].label; }
+const TRANSIENT = new Set([408, 409, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529]);
+const IDLE_STALL_MS = 35_000;
 
-/* Retry transient failures per gateway with exponential backoff and Retry-After support. */
-async function requestCompletion(ctx: Ctx, cand: Candidate, body: Record<string, unknown>): Promise<Response> {
-  const gateway = GATEWAYS[cand.gateway];
-  const key = keyFor(cand.gateway);
-  if (!key && !(cand.gateway === "ovh" && getProvider().ovhAnon)) {
-    throw new Error(`${gateway.keyLabel} is missing.`);
-  }
-  // Fail over quickly on the alternate gateways; only OpenRouter gets a longer retry budget.
-  const maxAttempts = cand.gateway === "openrouter" ? 3 : 1;
-  let lastErr: Error | null = null;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    if (ctx.signal.aborted) throw new Error("Stopped.");
-    const controller = new AbortController();
-    const forwardAbort = () => controller.abort();
-    ctx.signal.addEventListener("abort", forwardAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), 30_000);
-    let retryAfter = 0;
-    try {
-      const res = await fetch(`${gateway.baseUrl}/chat/completions`, {
-        method: "POST",
-        signal: controller.signal,
-        headers: {
-          "Content-Type": "application/json",
-          ...(key ? { Authorization: `Bearer ${key}` } : {}),
-          ...(cand.gateway === "openrouter" ? { "HTTP-Referer": location.origin, "X-Title": "Obsidian AI" } : {}),
-        },
-        body: JSON.stringify(body),
-      });
-      if (res.ok || !TRANSIENT.has(res.status)) return res;
-      const raHeader = res.headers.get("Retry-After")?.trim() || "";
-      if (/^\d+$/.test(raHeader)) {
-        retryAfter = Number(raHeader) * 1_000;
-      } else if (raHeader) {
-        const ts = Date.parse(raHeader);
-        retryAfter = Number.isFinite(ts) ? Math.max(0, ts - Date.now()) : 0;
-      }
-      await res.text().catch(() => "");
-      lastErr = new Error(`${gateway.short} returned ${res.status}.`);
-    } catch (e) {
-      if (ctx.signal.aborted) throw new Error("Stopped.");
-      lastErr = controller.signal.aborted
-        ? new Error(`${gateway.short} did not respond within 30 seconds.`)
-        : e instanceof Error ? e : new Error(String(e));
-    } finally {
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new Error("Stopped."));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
       clearTimeout(timer);
-      ctx.signal.removeEventListener("abort", forwardAbort);
-    }
-    const waitMs = Number.isFinite(retryAfter) ? retryAfter : 0;
-    if (attempt < maxAttempts - 1) await sleep(Math.min(8_000, Math.max(waitMs, 500 * (attempt + 1) + Math.random() * 250)));
-  }
-  throw lastErr || new Error(`${gateway.short} is unavailable.`);
+      reject(new Error("Stopped."));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, Math.max(0, ms));
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
-function requestBody(cand: Candidate, msgs: ORMsg[], effort: { or: string }): Record<string, unknown> {
-  const base: Record<string, unknown> = { model: cand.model, messages: msgs, stream: true, tools: TOOLS };
-  if (cand.gateway === "openrouter") {
-    base.usage = { include: true };
-    base.reasoning = { effort: effort.or };
-  } else if (cand.gateway === "kilo") {
-    base.reasoning = { effort: effort.or };
+function toFailureKind(code: ErrorCode): FailureKind {
+  return code === "network" ? "unknown" : code;
+}
+
+function gatewayShortName(gateway: GatewayId): string {
+  return gatewayShortLabel(gateway, getProvider());
+}
+
+function gatewayEndpoint(gateway: GatewayId, prov: Provider): string {
+  return getEffectiveGatewayEndpoint(gateway, prov);
+}
+
+function keyFor(gateway: GatewayId, p: Provider): string {
+  if (gateway === "openrouter") return p.key?.trim() || "";
+  if (gateway === "kilo") return p.kiloKey?.trim() || "";
+  if (gateway === "ovh") return p.ovhKey?.trim() || "";
+  if (gateway === "custom") return p.custom?.apiKey?.trim() || "";
+  return "";
+}
+
+class GatewayError extends Error {
+  readonly code: ErrorCode;
+  readonly status?: number;
+  readonly retryAfterMs?: number;
+  readonly emitted: boolean;
+
+  constructor(code: ErrorCode, message: string, status?: number, retryAfterMs?: number, emitted = false) {
+    super(message);
+    this.name = "GatewayError";
+    this.code = code;
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+    this.emitted = emitted;
   }
+}
+
+function extractRawMessage(rawVal: unknown): string {
+  if (typeof rawVal !== "string") {
+    if (rawVal && typeof rawVal === "object") {
+      const obj = rawVal as { error?: { message?: string }; detail?: string; message?: string };
+      return obj.error?.message || obj.detail || obj.message || "";
+    }
+    return "";
+  }
+  const trimmed = rawVal.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: { message?: string } | string; detail?: string; message?: string };
+      const nested = typeof parsed.error === "object" ? parsed.error?.message : parsed.error;
+      if (nested || parsed.detail || parsed.message) return String(nested || parsed.detail || parsed.message);
+    } catch {
+      /* keep raw string */
+    }
+  }
+  return trimmed;
+}
+
+function extractJsonErrorDetail(j: unknown): string {
+  if (!j || typeof j !== "object") return "";
+  const obj = j as {
+    error?: { message?: string; metadata?: { raw?: unknown } } | string;
+    detail?: unknown;
+    message?: string;
+  };
+  if (obj.error && typeof obj.error === "object") {
+    const rawMeta = extractRawMessage(obj.error.metadata?.raw);
+    const msg = obj.error.message ? String(obj.error.message) : "";
+    if (rawMeta && msg && !msg.includes(rawMeta)) return `${msg} (${rawMeta})`;
+    if (rawMeta || msg) return rawMeta || msg;
+  }
+  if (typeof obj.error === "string" && obj.error.trim()) return obj.error.trim();
+  if (typeof obj.detail === "string" && obj.detail.trim()) return obj.detail.trim();
+  if (Array.isArray(obj.detail)) {
+    const joined = obj.detail
+      .map((item) => (item && typeof item === "object" && "msg" in item ? String((item as { msg: unknown }).msg) : String(item)))
+      .filter(Boolean)
+      .join("; ");
+    if (joined) return joined;
+  }
+  if (typeof obj.message === "string" && obj.message.trim()) return obj.message.trim();
+  return "";
+}
+
+async function parseHttpError(res: Response, gateway: GatewayId): Promise<{ detail: string; message: string; code: ErrorCode; retryAfterMs: number }> {
+  const gwShort = gatewayShortName(gateway);
+  const rawText = await res.text().catch(() => "");
+  const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
+  let detail = "";
+
+  if (rawText) {
+    try {
+      detail = extractJsonErrorDetail(JSON.parse(rawText));
+    } catch {
+      if (/<html|<!doctype/i.test(rawText)) {
+        const titleMatch = rawText.match(/<title>([^<]{2,120})<\/title>/i);
+        detail = titleMatch ? titleMatch[1].trim() : "";
+      } else {
+        detail = rawText.replace(/\s+/g, " ").trim().slice(0, 220);
+      }
+    }
+  }
+
+  let code: ErrorCode;
+  let message: string;
+  if (res.status === 401 || res.status === 403) {
+    code = "auth";
+    message = `${gwShort} rejected credentials (${res.status})${detail ? `: ${detail}` : "."}`;
+  } else if (res.status === 402) {
+    code = "billing";
+    message = `${gwShort} billing/credit error (402)${detail ? `: ${detail}` : "."}`;
+  } else if (res.status === 429) {
+    code = "rate_limit";
+    message = `${gwShort} rate-limited (429)${detail ? `: ${detail}` : "."}`;
+  } else if (res.status === 400 || res.status === 404 || res.status === 422) {
+    code = "unsupported_param";
+    message = `${gwShort} rejected request (${res.status})${detail ? `: ${detail}` : "."}`;
+  } else if (res.status >= 500 || TRANSIENT.has(res.status)) {
+    code = "server";
+    message = `${gwShort} error (${res.status})${detail ? `: ${detail}` : "."}`;
+  } else {
+    code = "server";
+    message = `${gwShort} error ${res.status}${detail ? `: ${detail}` : "."}`;
+  }
+
+  return { detail, message, code, retryAfterMs };
+}
+
+function classifyStreamJsonError(j: unknown, gateway: GatewayId): { code: ErrorCode; message: string } {
+  const gwShort = gatewayShortName(gateway);
+  const detail = extractJsonErrorDetail(j);
+  const errObj = (j as { error?: { code?: unknown; status?: unknown; type?: unknown } })?.error;
+  const numericCode = Number(errObj?.code ?? errObj?.status);
+  let code: ErrorCode = "server";
+  if (numericCode === 401 || numericCode === 403 || /auth|api key|unauthorized/i.test(detail)) code = "auth";
+  else if (numericCode === 402 || /credit|billing|afford|quota/i.test(detail)) code = "billing";
+  else if (numericCode === 429 || /rate.?limit|too many requests/i.test(detail)) code = "rate_limit";
+  else if (numericCode === 400 || numericCode === 422) code = "unsupported_param";
+  return { code, message: detail || `${gwShort} returned an error while streaming.` };
+}
+
+interface RequestShapeOverrides {
+  omitTools?: boolean;
+  omitReasoning?: boolean;
+  omitUsage?: boolean;
+  omitMaxTokens?: boolean;
+  maxTokens?: number;
+  useTextOnly?: boolean;
+}
+
+function buildRequestBody(
+  cand: Candidate,
+  msgs: ORMsg[],
+  effort: (typeof EFFORTS)[number],
+  overrides: RequestShapeOverrides
+): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    model: cand.model,
+    messages: msgs,
+    stream: true,
+  };
+
+  if (!overrides.omitMaxTokens) {
+    const effortCap = effort.id === "low" ? 4_096 : effort.id === "medium" ? 8_192 : 16_384;
+    const defaultMax = cand.capabilities.maxOutput
+      ? Math.min(cand.capabilities.maxOutput, effortCap)
+      : effortCap;
+    base.max_tokens = overrides.maxTokens ?? defaultMax;
+  }
+
+  if (cand.capabilities.tools && !overrides.omitTools) {
+    base.tools = TOOLS;
+  }
+
+  if (!overrides.omitReasoning) {
+    if (
+      (cand.gateway === "openrouter" || (cand.gateway === "custom" && cand.capabilities.reasoningStyle === "openrouter"))
+      && cand.capabilities.reasoningStyle !== "none"
+    ) {
+      base.reasoning = { effort: effort.openrouterEffort || effort.or };
+    } else if (cand.capabilities.reasoningStyle === "effort") {
+      base.reasoning_effort = effort.or;
+    }
+  }
+
+  if (!overrides.omitUsage) {
+    if (cand.gateway === "openrouter") {
+      base.usage = { include: true };
+    } else {
+      base.stream_options = { include_usage: true };
+    }
+  }
+
   return base;
+}
+
+type DeltaContentPart = string | { type?: unknown; text?: unknown; thinking?: unknown; content?: unknown };
+type ReasoningDetailPart = { type?: unknown; text?: unknown; summary?: unknown; content?: unknown };
+type StreamDelta = {
+  content?: string | DeltaContentPart[];
+  reasoning?: string;
+  reasoning_content?: string;
+  reasoning_details?: ReasoningDetailPart[];
+  tool_calls?: {
+    index?: number;
+    id?: string;
+    function?: { name?: string; arguments?: string };
+  }[];
+};
+type StreamChunk = {
+  error?: unknown;
+  detail?: unknown;
+  choices?: { delta?: StreamDelta; message?: StreamDelta }[];
+  usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
+};
+
+function extractDeltaContent(delta: StreamDelta): { reasoningChunks: string[]; textChunks: string[] } {
+  const reasoningChunks: string[] = [];
+  const textChunks: string[] = [];
+
+  if (typeof delta.reasoning === "string" && delta.reasoning) reasoningChunks.push(delta.reasoning);
+  if (typeof delta.reasoning_content === "string" && delta.reasoning_content) reasoningChunks.push(delta.reasoning_content);
+
+  // Only inspect reasoning_details when flat delta.reasoning / reasoning_content weren't duplicated in this chunk.
+  if (!reasoningChunks.length && Array.isArray(delta.reasoning_details)) {
+    for (const item of delta.reasoning_details) {
+      if (!item || typeof item !== "object") continue;
+      if (item.type === "reasoning.encrypted") continue;
+      const chunk = typeof item.text === "string"
+        ? item.text
+        : typeof item.summary === "string"
+          ? item.summary
+          : typeof item.content === "string"
+            ? item.content
+            : "";
+      if (chunk) reasoningChunks.push(chunk);
+    }
+  }
+
+  if (typeof delta.content === "string") {
+    if (delta.content) textChunks.push(delta.content);
+  } else if (Array.isArray(delta.content)) {
+    for (const part of delta.content) {
+      if (typeof part === "string") {
+        if (part) textChunks.push(part);
+      } else if (part && typeof part === "object") {
+        if (part.type === "thinking" || part.type === "reasoning") {
+          const t = typeof part.thinking === "string" ? part.thinking : typeof part.text === "string" ? part.text : "";
+          if (t) reasoningChunks.push(t);
+        } else {
+          const t = typeof part.text === "string" ? part.text : typeof part.content === "string" ? part.content : "";
+          if (t) textChunks.push(t);
+        }
+      }
+    }
+  }
+
+  return { reasoningChunks, textChunks };
+}
+
+type ThinkSplitterOptions = {
+  assumeInitialThink?: boolean;
+  onImplicitClose?: (preCloseText: string) => void;
+  onUnclosedSpeculativeThink?: () => void;
+  canImplicitClose?: (preCloseText: string) => boolean;
+};
+
+function createThinkSplitter(
+  onThink: (chunk: string) => void,
+  onText: (chunk: string) => void,
+  options: ThinkSplitterOptions = {}
+) {
+  let inThink = Boolean(options.assumeInitialThink);
+  let awaitingInitialOpenTag = Boolean(options.assumeInitialThink);
+  let speculativeThink = Boolean(options.assumeInitialThink);
+  let hasClosedOrUsedThink = false;
+  let buf = "";
+
+  const partialSuffixLen = (str: string, tag: string): number => {
+    const lower = str.toLowerCase();
+    const maxCheck = Math.min(lower.length, tag.length - 1);
+    for (let len = maxCheck; len >= 1; len--) {
+      if (lower.endsWith(tag.slice(0, len))) return len;
+    }
+    return 0;
+  };
+
+  /** Disable speculative prefill mode once upstream already delivered native reasoning deltas. */
+  const markNativeReasoning = () => {
+    if (awaitingInitialOpenTag || speculativeThink) {
+      awaitingInitialOpenTag = false;
+      speculativeThink = false;
+      inThink = false;
+    }
+    hasClosedOrUsedThink = true;
+  };
+
+  const push = (chunk: string) => {
+    if (!chunk) return;
+    buf += chunk;
+    while (buf.length) {
+      if (awaitingInitialOpenTag) {
+        const trimmedStart = buf.replace(/^\s+/, "");
+        if (!trimmedStart) break;
+        const lowerTrimmed = trimmedStart.toLowerCase();
+        if (lowerTrimmed.startsWith("<think>")) {
+          const openIdx = buf.toLowerCase().indexOf("<think>");
+          buf = buf.slice(openIdx + 7);
+          awaitingInitialOpenTag = false;
+          speculativeThink = false;
+          hasClosedOrUsedThink = true;
+          continue;
+        }
+        if ("<think>".startsWith(lowerTrimmed)) {
+          break;
+        }
+        awaitingInitialOpenTag = false;
+      }
+
+      if (!inThink) {
+        const lower = buf.toLowerCase();
+        const openIdx = lower.indexOf("<think>");
+        const closeIdx = !hasClosedOrUsedThink ? lower.indexOf("</think>") : -1;
+
+        if (closeIdx >= 0 && (openIdx < 0 || closeIdx < openIdx)) {
+          const preClose = buf.slice(0, closeIdx);
+          const beforeChar = closeIdx > 0 ? buf[closeIdx - 1] : "";
+          const afterChar = buf[closeIdx + 8] || "";
+          const backtickWrapped = beforeChar === "`" && afterChar === "`";
+          if (!backtickWrapped && (!options.canImplicitClose || options.canImplicitClose(preClose))) {
+            buf = buf.slice(closeIdx + 8);
+            hasClosedOrUsedThink = true;
+            options.onImplicitClose?.(preClose);
+            continue;
+          }
+        }
+
+        if (openIdx >= 0) {
+          if (openIdx > 0) onText(buf.slice(0, openIdx));
+          buf = buf.slice(openIdx + 7);
+          inThink = true;
+          speculativeThink = false;
+          hasClosedOrUsedThink = true;
+          continue;
+        }
+
+        const keepOpen = partialSuffixLen(buf, "<think>");
+        const keepClose = !hasClosedOrUsedThink ? partialSuffixLen(buf, "</think>") : 0;
+        const keep = Math.max(keepOpen, keepClose);
+        const safe = buf.slice(0, buf.length - keep);
+        if (safe) onText(safe);
+        buf = buf.slice(buf.length - keep);
+        break;
+      } else {
+        const idx = buf.toLowerCase().indexOf("</think>");
+        if (idx >= 0) {
+          if (idx > 0) onThink(buf.slice(0, idx));
+          buf = buf.slice(idx + 8);
+          inThink = false;
+          speculativeThink = false;
+          hasClosedOrUsedThink = true;
+          continue;
+        }
+        const keep = partialSuffixLen(buf, "</think>");
+        const safe = buf.slice(0, buf.length - keep);
+        if (safe) onThink(safe);
+        buf = buf.slice(buf.length - keep);
+        break;
+      }
+    }
+  };
+
+  const flush = () => {
+    awaitingInitialOpenTag = false;
+    if (buf) {
+      if (inThink) onThink(buf);
+      else onText(buf);
+      buf = "";
+    }
+    if (speculativeThink && inThink) {
+      options.onUnclosedSpeculativeThink?.();
+    }
+  };
+
+  return { push, flush, markNativeReasoning };
 }
 
 export async function runAgent(history: Msg[], ctx: Ctx): Promise<Result> {
   const prov = getProvider();
   const model = MODELS.find((m) => m.id === ctx.model) || MODELS[0];
-  const candidates = candidatesFor(model.id, prov, model.openrouter, prov.map[model.id]).filter((c) => c.hasAuth);
-  if (!candidates.length) {
-    throw new Error("No usable model gateway. Add an OpenRouter or Kilo Gateway API key (or enable OVHcloud anonymous access) in Settings → Model providers.");
-  }
-  const primary = candidates[0];
-  const liveInfo = cachedModelInfo(primary.model);
-  history = compactHistory(history, liveInfo?.context || model.window);
   const effort = EFFORTS.find((e) => e.id === ctx.effort) || EFFORTS[1];
+
+  const initialNeedsVision = history.some((m) => m.attachments?.some((a) => a.type.startsWith("image/")));
+  const initialCandidates = rankedCandidatesFor(
+    model.id,
+    prov,
+    model.openrouter,
+    prov.map[model.id],
+    { needsVision: initialNeedsVision }
+  );
+
+  if (!initialCandidates.length) {
+    if (prov.demoOnly) {
+      throw new Error("Offline demo mode is enabled. Disable Demo-only mode in Settings → Model provider to use live models.");
+    }
+    const allCands = candidatesFor(model.id, prov, model.openrouter, prov.map[model.id], { needsVision: initialNeedsVision });
+    const configured = allCands.filter((c) => c.hasAuth && (c.gateway !== "chromeai" || isChromeAiSupported()));
+    if (!configured.length) {
+      throw new Error("No usable model gateway. Add an API key, or enable APILLMFree / OVHcloud anonymous / Chrome Built-in AI in Settings → Model provider.");
+    }
+    const reasons = configured.map((c) => `${gatewayShortName(c.gateway)}: ${c.reason || "cooling down"}`);
+    throw new Error(`All configured model gateways are unavailable (${reasons.join("; ")}).`);
+  }
+
+  const primary = initialCandidates[0];
+  history = compactHistory(history, primary.capabilities.context || model.window);
 
   const recent = history.length > 30 && history[0]?.id === "compaction"
     ? [history[0], ...history.slice(-29)]
     : history.slice(-30);
+  const needsVision = recent.some((m) => m.attachments?.some((a) => a.type.startsWith("image/")));
+
   const buildMsgs = (allowImages: boolean): ORMsg[] => {
     const out: ORMsg[] = [{ role: "system", content: systemPrompt(ctx) }];
     for (const m of recent) {
       if (m.role === "user") {
-        const parts: unknown[] = [{ type: "text", text: m.text }];
+        const textSegments: string[] = [m.text];
+        const imageParts: unknown[] = [];
         for (const a of m.attachments || []) {
           if (a.type.startsWith("image/")) {
-            parts.push(allowImages ? { type: "image_url", image_url: { url: a.data } } : { type: "text", text: `\n[Attached image: ${a.name}]` });
+            if (allowImages) {
+              imageParts.push({ type: "image_url", image_url: { url: a.data } });
+            } else {
+              textSegments.push(`\n[Attached image: ${a.name}]`);
+            }
           } else {
-            parts.push({ type: "text", text: `\n[Attached file ${a.name}]\n${a.data.slice(0, 30000)}` });
+            textSegments.push(`\n[Attached file ${a.name}]\n${a.data.slice(0, 30000)}`);
           }
         }
-        out.push({ role: "user", content: parts });
-      } else if (m.text) out.push({ role: "assistant", content: m.text });
+        const combinedText = textSegments.join("");
+        if (!imageParts.length) {
+          out.push({ role: "user", content: combinedText });
+        } else {
+          out.push({ role: "user", content: [{ type: "text", text: combinedText }, ...imageParts] });
+        }
+      } else if (m.text) {
+        out.push({ role: "assistant", content: m.text });
+      }
     }
     return out;
   };
   const msgs = buildMsgs(true);
   const textOnlyMsgs = buildMsgs(false);
 
+  const runStarted = nowMs();
   const blocks: Block[] = [];
   let text = "";
   let cost = 0;
   const tokens = { in: 0, out: 0 };
+  let contextTokens: number | undefined;
+  let contextWindow: number | undefined = primary.capabilities.context || model.window;
+  let usageMeasured = false;
+  let firstTtftMs: number | undefined;
   const sources: { title: string; url: string }[] = [];
   const failovers: GatewayId[] = [];
+  const attempts: FailoverAttempt[] = [];
   let usedGateway: GatewayId | undefined;
-  const push = (gateway?: GatewayId) => ctx.onUpdate([...blocks], text, { cost, tokens: { ...tokens }, gateway });
+  let usedModel: string | undefined;
+  let usedAnonymous: boolean | undefined;
+
+  const makeMeta = (
+    gw?: GatewayId,
+    cand?: Candidate,
+    interim?: { in: number; out: number; cost: number; ctxIn?: number; measured?: boolean }
+  ): RunMeta => ({
+    cost: cost + (interim?.cost || 0),
+    tokens: { in: tokens.in + (interim?.in || 0), out: tokens.out + (interim?.out || 0) },
+    ...((interim?.ctxIn ?? contextTokens) !== undefined ? { contextTokens: interim?.ctxIn ?? contextTokens } : {}),
+    ...((cand?.capabilities.context ?? contextWindow) !== undefined ? { contextWindow: cand?.capabilities.context ?? contextWindow } : {}),
+    ...((gw ?? usedGateway) ? { gateway: gw ?? usedGateway } : {}),
+    ...((cand?.model ?? usedModel) ? { upstreamModel: cand?.model ?? usedModel } : {}),
+    ...(failovers.length ? { failovers: [...failovers] } : {}),
+    ...(attempts.length ? { attempts: [...attempts] } : {}),
+    ...((cand?.anonymous ?? usedAnonymous) !== undefined ? { anonymous: cand?.anonymous ?? usedAnonymous } : {}),
+    usageMeasured: interim?.measured || usageMeasured,
+    ...(firstTtftMs !== undefined ? { ttftMs: firstTtftMs } : {}),
+    latencyMs: Math.max(1, Math.round(nowMs() - runStarted)),
+    mode: "live",
+  });
+
+  const syncFullText = (list: Block[]) =>
+    list
+      .filter((b): b is Extract<Block, { type: "text" }> => b.type === "text")
+      .map((b) => b.text)
+      .join("\n\n");
+
+  const push = (
+    gw?: GatewayId,
+    cand?: Candidate,
+    interim?: { in: number; out: number; cost: number; ctxIn?: number; measured?: boolean }
+  ) => ctx.onUpdate([...blocks], text, makeMeta(gw, cand, interim));
 
   let carrySteer: string[] = [];
   let hitRoundLimit = false;
+  const ttftBudgetMs = Math.max(20_000, effort.ttftMs || 25_000);
+
   for (let round = 0; round < 14; round++) {
     if (ctx.signal.aborted) break;
     const steers = [...carrySteer, ...(ctx.drainSteer?.() || [])];
@@ -622,174 +1327,962 @@ export async function runAgent(history: Msg[], ctx: Ctx): Promise<Result> {
       push(usedGateway);
     }
 
+    const activeProv = getProvider();
+    const rawRoundCandidates = rankedCandidatesFor(
+      model.id,
+      activeProv,
+      model.openrouter,
+      activeProv.map[model.id],
+      { needsVision }
+    );
+    // Stay sticky on the gateway already driving this multi-round turn while it remains available.
+    const roundCandidates = usedGateway
+      ? [
+          ...rawRoundCandidates.filter((c) => c.gateway === usedGateway),
+          ...rawRoundCandidates.filter((c) => c.gateway !== usedGateway),
+        ]
+      : rawRoundCandidates;
+    if (!roundCandidates.length) {
+      throw new Error("No available model gateways remain for the next round (all circuits are open).");
+    }
+
     let completed = false;
     let needsAnotherRound = false;
     let lastError: Error | null = null;
-    for (let ci = 0; ci < candidates.length; ci++) {
+    const roundFailures: { gateway: GatewayId; model: string; message: string }[] = [];
+    const triedInRound = new Set<string>();
+    const queue: Candidate[] = [...roundCandidates];
+
+    for (let qi = 0; qi < queue.length; qi++) {
       if (ctx.signal.aborted) break;
-      const cand = candidates[ci];
-      const candMsgs = cand.gateway === "ovh" ? textOnlyMsgs : msgs;
-      const blockStart = blocks.length;
-      const textStart = text.length;
-      let res: Response;
-      try {
-        res = await requestCompletion(ctx, cand, requestBody(cand, candMsgs, effort));
-      } catch (e) {
-        lastError = e instanceof Error ? e : new Error(String(e));
+      const cand = queue[qi];
+      const routeId = `${cand.gateway}::${cand.model}`;
+      if (triedInRound.has(routeId)) continue;
+      triedInRound.add(routeId);
+
+      let failoverNoteAdded = false;
+      const ensureFailoverNote = () => {
+        if (!roundFailures.length || failoverNoteAdded) return;
+        failoverNoteAdded = true;
+        for (const f of roundFailures) {
+          if (!failovers.includes(f.gateway)) failovers.push(f.gateway);
+        }
+        const failedLabels = [...new Set(roundFailures.map((f) => gatewayShortName(f.gateway)))].join(" → ");
+        const lastFailMsg = roundFailures[roundFailures.length - 1]?.message || "";
+        blocks.push({
+          type: "note",
+          text: `Switched to ${gatewayShortName(cand.gateway)} (${cand.model}) after ${failedLabels} failed${lastFailMsg ? `: ${lastFailMsg}` : "."}`,
+        });
+      };
+
+      const reqStarted = nowMs();
+
+      // ── Local Browser Chrome Built-in AI ──
+      if (cand.gateway === "chromeai") {
+        try {
+          const res = await streamChromeAi({
+            messages: textOnlyMsgs,
+            signal: ctx.signal,
+            ttftTimeoutMs: ttftBudgetMs,
+            idleTimeoutMs: IDLE_STALL_MS,
+            baseBlocks: [],
+            onUpdate: (turnBlocks) => {
+              if (!turnBlocks.length) return;
+              ensureFailoverNote();
+              const combined = [...blocks, ...turnBlocks];
+              text = syncFullText(combined);
+              ctx.onUpdate(combined, text, makeMeta(cand.gateway, cand));
+            },
+          });
+
+          ensureFailoverNote();
+          blocks.push(...res.turnBlocks);
+          text = syncFullText(blocks);
+
+          recordSuccess(cand.gateway, cand.model, { ttftMs: res.ttftMs, latencyMs: res.latencyMs });
+          usedGateway = cand.gateway;
+          usedModel = cand.model;
+          usedAnonymous = true;
+          contextWindow = cand.capabilities.context;
+          if (res.contextTokens) contextTokens = res.contextTokens;
+          if (firstTtftMs === undefined) firstTtftMs = res.ttftMs;
+          completed = true;
+          push(usedGateway, cand);
+
+          carrySteer = ctx.drainSteer?.() || [];
+          if (carrySteer.length && res.roundText) {
+            const partialMsg: ORMsg = { role: "assistant", content: res.roundText };
+            msgs.push(partialMsg);
+            textOnlyMsgs.push(partialMsg);
+            completed = false;
+          }
+          break;
+        } catch (e) {
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+          const err = e instanceof ChromeAiError
+            ? e
+            : new ChromeAiError("server", e instanceof Error ? e.message : String(e), false);
+          recordFailure(cand.gateway, cand.model, {
+            kind: toFailureKind(err.code),
+            message: err.message,
+            latencyMs: Math.round(nowMs() - reqStarted),
+          });
+          attempts.push({ gateway: cand.gateway, model: cand.model, code: err.code, message: err.message });
+          if (err.emitted) throw err;
+          roundFailures.push({ gateway: cand.gateway, model: cand.model, message: err.message });
+          lastError = err;
+          continue;
+        }
+      }
+
+      // ── HTTP OpenAI-Compatible SSE Gateways ──
+      const endpoint = gatewayEndpoint(cand.gateway, activeProv);
+      const key = keyFor(cand.gateway, activeProv);
+      if (!endpoint) {
+        const msg = `${gatewayShortName(cand.gateway)} endpoint URL is invalid or not configured.`;
+        attempts.push({ gateway: cand.gateway, model: cand.model, code: "auth", message: msg });
+        roundFailures.push({ gateway: cand.gateway, model: cand.model, message: msg });
+        lastError = new Error(msg);
         continue;
       }
-      if (!res.ok) {
-        let detail = "";
-        try { const j = await res.json(); detail = j?.error?.message || j?.message || ""; } catch { /* not JSON */ }
-        lastError = new Error(res.status === 401 || res.status === 403 ? `${gatewayLabel(cand.gateway)} rejected the API key${detail ? `: ${detail}` : "."}` : `${gatewayLabel(cand.gateway)} error ${res.status}${detail ? `: ${detail}` : "."}`);
+      if (!key && !cand.anonymous && cand.gateway !== "custom") {
+        const msg = `${GATEWAYS[cand.gateway]?.keyLabel || "API key"} is missing.`;
+        recordFailure(cand.gateway, cand.model, { kind: "auth", message: msg });
+        attempts.push({ gateway: cand.gateway, model: cand.model, code: "auth", message: msg });
+        roundFailures.push({ gateway: cand.gateway, model: cand.model, message: msg });
+        lastError = new Error(msg);
         continue;
       }
-      if (!res.body) { lastError = new Error(`${gatewayLabel(cand.gateway)} returned an empty response.`); continue; }
 
-      if (ci > 0) {
-        failovers.push(cand.gateway);
-        blocks.push({ type: "note", text: `Switched to ${gatewayLabel(cand.gateway)} after ${gatewayLabel(candidates[ci - 1].gateway)} failed${lastError ? `: ${lastError.message}` : "."}` });
-        push(cand.gateway);
-      }
-
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
-      let buf = "";
-      let stalled = false;
-      let idle = setTimeout(() => { stalled = true; void reader.cancel().catch(() => {}); }, 90_000);
-      const resetIdle = () => { clearTimeout(idle); idle = setTimeout(() => { stalled = true; void reader.cancel().catch(() => {}); }, 90_000); };
+      let emittedTokens = 0;
+      let emittedToolCalls = 0;
+      let firstTokenAt: number | null = null;
+      let roundText = "";
       let think: Extract<Block, { type: "think" }> | null = null;
       let thinkStart = 0;
+      let textStartWallMs = 0;
+      let sawNativeReasoning = false;
       let textBlock: Extract<Block, { type: "text" }> | null = null;
-      let roundText = "";
       const callMap = new Map<number, { id: string; name: string; args: string }>();
+      let roundInTokens = 0;
+      let roundOutTokens = 0;
+      let roundCost: number | undefined;
+      let roundUsageMeasured = false;
 
-      const processLine = (line: string) => {
-        if (!line.startsWith("data:")) return;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === "[DONE]") return;
-        let j: {
-          error?: { message?: string };
-          choices?: { delta?: { content?: string; reasoning?: string; reasoning_content?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[];
-          usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
-        };
-        try { j = JSON.parse(payload); } catch { return; }
-        if (j.error) throw new Error(j.error.message || `${gatewayLabel(cand.gateway)} returned an error while streaming.`);
-        const d = j.choices?.[0]?.delta;
-        const reasoning = d?.reasoning || d?.reasoning_content;
-        if (reasoning) {
-          if (!think) { think = { type: "think", text: "" }; thinkStart = Date.now(); blocks.push(think); }
-          think.text += reasoning;
-          push(cand.gateway);
+      const emitInterim = () => {
+        push(cand.gateway, cand, {
+          in: roundInTokens,
+          out: roundOutTokens,
+          cost: roundCost ?? 0,
+          ctxIn: roundInTokens || undefined,
+          measured: roundUsageMeasured,
+        });
+      };
+
+      const emitThink = (chunk: string) => {
+        if (!chunk) return;
+        if (firstTokenAt === null) firstTokenAt = nowMs();
+        emittedTokens += chunk.length;
+        ensureFailoverNote();
+        if (!think) {
+          think = { type: "think", text: "" };
+          thinkStart = Date.now();
+          blocks.push(think);
         }
-        if (d?.content) {
-          if (think && !think.done) { think.done = true; think.seconds = Math.round((Date.now() - thinkStart) / 1000); }
-          if (!textBlock) { textBlock = { type: "text", text: "" }; blocks.push(textBlock); }
-          textBlock.text += d.content;
-          roundText += d.content;
-          text = blocks.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("\n\n");
-          push(cand.gateway);
+        think.text += chunk;
+        emitInterim();
+      };
+
+      const emitText = (chunk: string) => {
+        if (!chunk) return;
+        const cleaned = roundText.length === 0 ? chunk.replace(/^\s+/, "") : chunk;
+        if (!cleaned) return;
+        if (firstTokenAt === null) firstTokenAt = nowMs();
+        emittedTokens += cleaned.length;
+        ensureFailoverNote();
+        if (think && !think.done) {
+          think.done = true;
+          think.seconds = Math.max(1, Math.round((Date.now() - thinkStart) / 1000));
         }
-        for (const tc of d?.tool_calls || []) {
-          const idx = typeof tc.index === "number" && Number.isFinite(tc.index)
-            ? tc.index
-            : (tc.id ? [...callMap.values()].findIndex((x) => x.id === tc.id) : callMap.size - 1);
-          const resolvedIdx = idx >= 0 ? idx : callMap.size;
-          let c = callMap.get(resolvedIdx);
-          if (!c) {
-            c = { id: tc.id || uid(), name: "", args: "" };
-            callMap.set(resolvedIdx, c);
+        if (!textBlock) {
+          textBlock = { type: "text", text: "" };
+          textStartWallMs = Date.now();
+          blocks.push(textBlock);
+        }
+        textBlock.text += cleaned;
+        roundText += cleaned;
+        text = syncFullText(blocks);
+        emitInterim();
+      };
+
+      const assumeInitialThink = cand.capabilities.reasoningStyle === "think_prefill"
+        || (cand.gateway === "custom" && /(?:^|[/_.-])(qwen3(?:\.\d+)?|qwq|deepseek[-_.]?r1|marco-o1|thinking)/i.test(cand.model));
+
+      const thinkSplitter = createThinkSplitter(emitThink, emitText, {
+        assumeInitialThink,
+        canImplicitClose: (preClose) => {
+          const combined = `${textBlock?.text || ""}${preClose}`;
+          const fenceMatches = combined.match(/```/g);
+          return !fenceMatches || fenceMatches.length % 2 === 0;
+        },
+        onImplicitClose: (preClose) => {
+          const combinedThink = `${textBlock?.text || ""}${preClose}`;
+          const tbIdx = textBlock ? blocks.indexOf(textBlock) : -1;
+          const elapsedStart = thinkStart || textStartWallMs || Date.now();
+          const secs = Math.max(1, Math.round((Date.now() - elapsedStart) / 1000));
+          const cleanThink = combinedThink.replace(/^\s+/, "");
+          if (cleanThink) {
+            if (think) {
+              think.text += cleanThink;
+              think.done = true;
+              think.seconds = secs;
+              if (tbIdx >= 0) blocks.splice(tbIdx, 1);
+            } else {
+              think = { type: "think", text: cleanThink, done: true, seconds: secs };
+              if (tbIdx >= 0) blocks.splice(tbIdx, 1, think);
+              else blocks.push(think);
+            }
+          } else if (tbIdx >= 0) {
+            blocks.splice(tbIdx, 1);
           }
-          if (tc.id) c.id = tc.id;
-          if (tc.function?.name) c.name += tc.function.name;
-          if (tc.function?.arguments) c.args += tc.function.arguments;
+          textBlock = null;
+          roundText = "";
+          textStartWallMs = 0;
+          text = syncFullText(blocks);
+          emitInterim();
+        },
+        onUnclosedSpeculativeThink: () => {
+          if (sawNativeReasoning || !think || textBlock) return;
+          const tbIdx = blocks.indexOf(think);
+          const promoted = think.text.replace(/^\s+/, "");
+          if (promoted) {
+            textBlock = { type: "text", text: promoted };
+            if (tbIdx >= 0) blocks.splice(tbIdx, 1, textBlock);
+            else blocks.push(textBlock);
+            roundText = promoted;
+          } else if (tbIdx >= 0) {
+            blocks.splice(tbIdx, 1);
+          }
+          think = null;
+          text = syncFullText(blocks);
+          emitInterim();
+        },
+      });
+
+      const processParsedChunk = (j: StreamChunk) => {
+        if (j.error || (j.detail && !j.choices)) {
+          const { code, message } = classifyStreamJsonError(j, cand.gateway);
+          throw new GatewayError(code, message, undefined, undefined, emittedTokens > 0 || emittedToolCalls > 0);
         }
+
+        const d = j.choices?.[0]?.delta ?? j.choices?.[0]?.message;
+        if (d) {
+          const { reasoningChunks, textChunks } = extractDeltaContent(d);
+          if (reasoningChunks.length) {
+            sawNativeReasoning = true;
+            thinkSplitter.markNativeReasoning();
+          }
+          for (const rc of reasoningChunks) emitThink(rc);
+          for (const tc of textChunks) thinkSplitter.push(tc);
+
+          for (const tc of d.tool_calls || []) {
+            let resolvedIdx: number;
+            if (typeof tc.index === "number" && Number.isFinite(tc.index)) {
+              resolvedIdx = tc.index;
+            } else if (tc.id) {
+              const found = [...callMap.entries()].find(([, v]) => v.id === tc.id);
+              resolvedIdx = found ? found[0] : (callMap.size ? Math.max(...callMap.keys()) + 1 : 0);
+            } else {
+              resolvedIdx = callMap.size ? Math.max(...callMap.keys()) + 1 : 0;
+            }
+
+            let c = callMap.get(resolvedIdx);
+            if (!c) {
+              c = { id: tc.id || uid(), name: "", args: "" };
+              callMap.set(resolvedIdx, c);
+            }
+            if (tc.id && (!c.id || (!c.name && !c.args))) c.id = tc.id;
+
+            if (tc.function?.name) {
+              const fn = tc.function.name;
+              if (!c.name) c.name = fn;
+              else if (fn === c.name || c.name.startsWith(fn)) {
+                /* Repeated full/prefix name chunk from provider; keep existing name */
+              } else if (fn.startsWith(c.name)) {
+                c.name = fn;
+              } else if (LABELS[c.name] && !LABELS[c.name + fn]) {
+                /* Already holds a complete known tool name; ignore duplicate chunk */
+              } else {
+                c.name += fn;
+              }
+            }
+            if (tc.function?.arguments) {
+              if (firstTokenAt === null) firstTokenAt = nowMs();
+              c.args += tc.function.arguments;
+            }
+          }
+        }
+
         if (j.usage) {
-          tokens.in += j.usage.prompt_tokens || 0;
-          tokens.out += j.usage.completion_tokens || 0;
-          cost += j.usage.cost ?? (((j.usage.prompt_tokens || 0) * (liveInfo?.input ?? model.inPrice) + (j.usage.completion_tokens || 0) * (liveInfo?.output ?? model.outPrice)) / 1e6);
-          push(cand.gateway);
+          if (typeof j.usage.prompt_tokens === "number" && Number.isFinite(j.usage.prompt_tokens)) {
+            roundInTokens = j.usage.prompt_tokens;
+            roundUsageMeasured = true;
+          }
+          if (typeof j.usage.completion_tokens === "number" && Number.isFinite(j.usage.completion_tokens)) {
+            roundOutTokens = j.usage.completion_tokens;
+            roundUsageMeasured = true;
+          }
+          if (typeof j.usage.cost === "number" && Number.isFinite(j.usage.cost)) {
+            roundCost = j.usage.cost;
+          }
+          const interimCost = (cand.anonymous || cand.capabilities.isFree)
+            ? 0
+            : (roundCost ?? ((roundInTokens * cand.capabilities.inPrice + roundOutTokens * cand.capabilities.outPrice) / 1_000_000));
+          push(cand.gateway, cand, {
+            in: roundInTokens,
+            out: roundOutTokens,
+            cost: interimCost,
+            ctxIn: roundInTokens || undefined,
+            measured: roundUsageMeasured,
+          });
         }
       };
 
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (stalled) throw new Error("The model stopped sending data for 90 seconds. Try again.");
-          if (ctx.signal.aborted) throw new Error("Stopped.");
-          if (done) {
-            buf += dec.decode();
-            for (const line of buf.split("\n")) processLine(line);
-            break;
-          }
-          resetIdle();
-          buf += dec.decode(value, { stream: true });
-          const lines = buf.split("\n");
-          buf = lines.pop() || "";
-          for (const line of lines) processLine(line);
-        }
-      } catch (e) {
-        if (ctx.signal.aborted) throw new Error("Stopped.");
-        lastError = e instanceof Error ? e : new Error(String(e));
-        const produced = blocks.length > blockStart || text.length > textStart;
-        if (produced) throw lastError;  // never duplicate partially streamed output on another gateway
-        continue;                        // nothing streamed: shift to the next gateway
-      } finally {
-        clearTimeout(idle);
-        reader.releaseLock();
-      }
-      const activeThink = think as Extract<Block, { type: "think" }> | null;
-      if (activeThink && !activeThink.done) { activeThink.done = true; activeThink.seconds = Math.round((Date.now() - thinkStart) / 1000); push(cand.gateway); }
-      usedGateway = cand.gateway;
-      completed = true;
+      const overrides: RequestShapeOverrides = {
+        useTextOnly: !cand.capabilities.vision,
+      };
+      let retried400 = false;
+      let retried402 = false;
+      const maxTransientAttempts = cand.gateway === "openrouter" ? 3 : (queue.length === 1 ? 2 : 1);
 
-      const calls = [...callMap.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+      try {
+        for (let attempt = 0; attempt < maxTransientAttempts; ) {
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+          const candMsgs = overrides.useTextOnly ? textOnlyMsgs : msgs;
+          const body = buildRequestBody(cand, candMsgs, effort, overrides);
+
+          const streamAc = new AbortController();
+          let abortReason: "user" | "ttft" | "stall" | null = null;
+          const onUserAbort = () => {
+            abortReason = "user";
+            streamAc.abort();
+          };
+          ctx.signal.addEventListener("abort", onUserAbort, { once: true });
+
+          let ttftTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+            abortReason = "ttft";
+            streamAc.abort();
+          }, ttftBudgetMs);
+          let stallTimer: ReturnType<typeof setTimeout> | undefined;
+          const resetStall = () => {
+            if (stallTimer !== undefined) clearTimeout(stallTimer);
+            stallTimer = setTimeout(() => {
+              abortReason = "stall";
+              streamAc.abort();
+            }, IDLE_STALL_MS);
+          };
+
+          let res: Response;
+          try {
+            res = await fetch(`${endpoint}/chat/completions`, {
+              method: "POST",
+              signal: streamAc.signal,
+              headers: {
+                "Content-Type": "application/json",
+                ...(key ? { Authorization: `Bearer ${key}` } : {}),
+                ...(cand.gateway === "openrouter" && typeof location !== "undefined"
+                  ? { "HTTP-Referer": location.origin, "X-Title": "Obsidian AI" }
+                  : {}),
+              },
+              body: JSON.stringify(body),
+            });
+          } catch (fetchErr) {
+            if (ttftTimer !== undefined) clearTimeout(ttftTimer);
+            ctx.signal.removeEventListener("abort", onUserAbort);
+            if (ctx.signal.aborted || abortReason === "user") throw new Error("Stopped.");
+            if (abortReason === "ttft") {
+              throw new GatewayError(
+                "timeout",
+                `${gatewayShortName(cand.gateway)} did not respond within ${Math.round(ttftBudgetMs / 1000)}s.`,
+                undefined,
+                undefined,
+                false
+              );
+            }
+            if (fetchErr instanceof TypeError && cand.gateway === "kilo") {
+              throw new GatewayError(
+                "cors_or_network",
+                "Kilo Gateway blocked by browser CORS policy (ai-gateway.kilo.ai omits Access-Control-Allow-Origin); requires a CORS or backend proxy.",
+                undefined,
+                undefined,
+                false
+              );
+            }
+            const errMsg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+            throw new GatewayError(
+              "network",
+              `${gatewayShortName(cand.gateway)} network error: ${errMsg || "Failed to connect."}`,
+              undefined,
+              undefined,
+              false
+            );
+          }
+
+          if (!res.ok) {
+            if (ttftTimer !== undefined) clearTimeout(ttftTimer);
+            ctx.signal.removeEventListener("abort", onUserAbort);
+            const parsed = await parseHttpError(res, cand.gateway);
+
+            // OpenRouter 402 credit-reservation clamp retry (once).
+            if (res.status === 402 && cand.gateway === "openrouter" && !retried402) {
+              const affordMatch = parsed.detail.match(/(?:only\s+)?afford\s+(\d+)/i);
+              const affordable = affordMatch ? Number(affordMatch[1]) : 0;
+              const currentMax = typeof body.max_tokens === "number" ? body.max_tokens : 16_384;
+              if (affordable >= 256) {
+                retried402 = true;
+                overrides.maxTokens = Math.max(256, Math.min(affordable - 64, 4_096));
+                continue;
+              }
+              if (!affordable && /fewer max_tokens|credit/i.test(parsed.detail) && currentMax > 1_024) {
+                retried402 = true;
+                overrides.maxTokens = 1_024;
+                continue;
+              }
+            }
+
+            // 400 / 422 capability-strip retry (once).
+            if ((res.status === 400 || res.status === 422) && !retried400) {
+              const low = parsed.detail.toLowerCase();
+              let stripped = false;
+              if (body.tools && /tool|function|schema|additionalproperties|property/i.test(low)) {
+                overrides.omitTools = true;
+                stripped = true;
+              }
+              if ((body.reasoning || body.reasoning_effort) && /reasoning|effort/i.test(low)) {
+                overrides.omitReasoning = true;
+                stripped = true;
+              }
+              if ((body.stream_options || body.usage) && /stream_options|include_usage|usage/i.test(low)) {
+                overrides.omitUsage = true;
+                stripped = true;
+              }
+              if (body.max_tokens && /max_tokens|max_completion_tokens/i.test(low)) {
+                overrides.omitMaxTokens = true;
+                stripped = true;
+              }
+              if (!overrides.useTextOnly && /image|vision|multimodal|image_url/i.test(low)) {
+                overrides.useTextOnly = true;
+                stripped = true;
+              }
+              if (!stripped && (body.reasoning || body.reasoning_effort || body.stream_options || body.usage)) {
+                overrides.omitReasoning = true;
+                overrides.omitUsage = true;
+                stripped = true;
+              }
+              if (stripped) {
+                retried400 = true;
+                continue;
+              }
+            }
+
+            if (TRANSIENT.has(res.status)) {
+              if (shouldTripForRetryAfter(parsed.retryAfterMs)) {
+                throw new GatewayError(parsed.code, parsed.message, res.status, parsed.retryAfterMs, false);
+              }
+              if (res.status === 429 && parsed.retryAfterMs > 8_000) {
+                throw new GatewayError("rate_limit", parsed.message, res.status, parsed.retryAfterMs, false);
+              }
+              if (attempt < maxTransientAttempts - 1) {
+                attempt++;
+                const jitter = Math.round(500 * 2 ** (attempt - 1) + Math.random() * 400);
+                const waitMs = Math.min(8_000, Math.max(parsed.retryAfterMs, jitter));
+                await sleep(waitMs, ctx.signal);
+                continue;
+              }
+            }
+
+            throw new GatewayError(parsed.code, parsed.message, res.status, parsed.retryAfterMs, false);
+          }
+
+          // HTTP 200 OK — handle non-SSE JSON/HTML or SSE body while keeping ctx.signal wired!
+          const contentType = (res.headers.get("content-type") || "").toLowerCase();
+          if (contentType.includes("application/json")) {
+            try {
+              const rawJson = await res.text();
+              if (ctx.signal.aborted || abortReason === "user") throw new Error("Stopped.");
+              const parsed = JSON.parse(rawJson) as StreamChunk;
+              if (parsed.error || (parsed.detail && !parsed.choices)) {
+                const { code, message } = classifyStreamJsonError(parsed, cand.gateway);
+                throw new GatewayError(code, message, 200, undefined, false);
+              }
+              if (!Array.isArray(parsed.choices) || !parsed.choices.length) {
+                throw new GatewayError("empty_stream", `${gatewayShortName(cand.gateway)} returned an empty JSON response.`, 200, undefined, false);
+              }
+              processParsedChunk(parsed);
+              thinkSplitter.flush();
+              const activeThink = think as Extract<Block, { type: "think" }> | null;
+              if (activeThink && !activeThink.done) {
+                activeThink.done = true;
+                activeThink.seconds = Math.max(1, Math.round((Date.now() - thinkStart) / 1000));
+              }
+              if (emittedTokens === 0 && callMap.size === 0) {
+                throw new GatewayError("empty_stream", `${gatewayShortName(cand.gateway)} returned an empty reply.`, 200, undefined, false);
+              }
+              break;
+            } catch (e) {
+              if (e instanceof GatewayError) throw e;
+              if (ctx.signal.aborted || abortReason === "user") throw new Error("Stopped.");
+              if (abortReason === "ttft") {
+                throw new GatewayError("timeout", `${gatewayShortName(cand.gateway)} timed out reading response.`, 200, undefined, false);
+              }
+              throw new GatewayError("server", e instanceof Error ? e.message : String(e), 200, undefined, false);
+            } finally {
+              if (ttftTimer !== undefined) clearTimeout(ttftTimer);
+              ctx.signal.removeEventListener("abort", onUserAbort);
+            }
+          }
+
+          if (contentType.includes("text/html")) {
+            const htmlSample = await res.text().catch(() => "");
+            if (ttftTimer !== undefined) clearTimeout(ttftTimer);
+            ctx.signal.removeEventListener("abort", onUserAbort);
+            const title = htmlSample.match(/<title>([^<]{2,100})<\/title>/i)?.[1]?.trim();
+            throw new GatewayError(
+              "server",
+              `${gatewayShortName(cand.gateway)} returned an HTML page instead of an SSE stream${title ? ` (${title})` : ""}.`,
+              200,
+              undefined,
+              false
+            );
+          }
+
+          if (!res.body) {
+            if (ttftTimer !== undefined) clearTimeout(ttftTimer);
+            ctx.signal.removeEventListener("abort", onUserAbort);
+            throw new GatewayError("empty_stream", `${gatewayShortName(cand.gateway)} returned an empty response body.`, 200, undefined, false);
+          }
+
+          const reader = res.body.getReader();
+          const onStreamAbort = () => {
+            void reader.cancel().catch(() => {});
+          };
+          streamAc.signal.addEventListener("abort", onStreamAbort, { once: true });
+
+          const dec = new TextDecoder();
+          let buf = "";
+          let eventDataLines: string[] = [];
+          let sawSseData = false;
+          const nonSseLines: string[] = [];
+
+          const dispatchSsePayload = (payload: string) => {
+            const trimmed = payload.trim();
+            if (!trimmed || trimmed === "[DONE]") return;
+            if (ttftTimer !== undefined) {
+              clearTimeout(ttftTimer);
+              ttftTimer = undefined;
+            }
+            resetStall();
+            let parsed: StreamChunk;
+            try {
+              parsed = JSON.parse(trimmed) as StreamChunk;
+            } catch {
+              return;
+            }
+            processParsedChunk(parsed);
+          };
+
+          const flushEventBuffer = () => {
+            if (!eventDataLines.length) return;
+            const joined = eventDataLines.join("\n");
+            eventDataLines = [];
+            dispatchSsePayload(joined);
+          };
+
+          const processLine = (rawLine: string) => {
+            const line = rawLine;
+            if (line === "") {
+              flushEventBuffer();
+              return;
+            }
+            // SSE comment / keepalive (: OPENROUTER PROCESSING) — do NOT reset TTFT or idle timers.
+            if (line.startsWith(":")) return;
+
+            if (line.startsWith("data:")) {
+              sawSseData = true;
+              const val = line.startsWith("data: ") ? line.slice(6) : line.slice(5);
+              eventDataLines.push(val);
+              const candidatePayload = eventDataLines.join("\n").trim();
+              if (candidatePayload === "[DONE]") {
+                eventDataLines = [];
+                return;
+              }
+              if (candidatePayload.startsWith("{") && candidatePayload.endsWith("}")) {
+                try {
+                  JSON.parse(candidatePayload);
+                  eventDataLines = [];
+                  dispatchSsePayload(candidatePayload);
+                } catch {
+                  /* Wait for remaining multi-line data: frames */
+                }
+              }
+              return;
+            }
+
+            if (line.startsWith("event:") || line.startsWith("id:") || line.startsWith("retry:")) {
+              return;
+            }
+
+            if (!sawSseData && nonSseLines.length < 40) {
+              nonSseLines.push(line);
+              const joined = nonSseLines.join("\n").trim();
+              if (/^(<!doctype|<html|<head|<body)/i.test(joined)) {
+                throw new GatewayError("server", `${gatewayShortName(cand.gateway)} returned an HTML page instead of an SSE stream.`, 200, undefined, false);
+              }
+              if (joined.startsWith("{") && joined.endsWith("}")) {
+                try {
+                  const obj = JSON.parse(joined) as StreamChunk;
+                  if (obj.error || (obj.detail && !obj.choices)) {
+                    const { code, message } = classifyStreamJsonError(obj, cand.gateway);
+                    throw new GatewayError(code, message, 200, undefined, false);
+                  }
+                  if (Array.isArray(obj.choices)) {
+                    sawSseData = true;
+                    nonSseLines.length = 0;
+                    if (ttftTimer !== undefined) {
+                      clearTimeout(ttftTimer);
+                      ttftTimer = undefined;
+                    }
+                    resetStall();
+                    processParsedChunk(obj);
+                  }
+                } catch (e) {
+                  if (e instanceof GatewayError) throw e;
+                  /* Keep buffering lines until EOF */
+                }
+              }
+            }
+          };
+
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (ctx.signal.aborted || abortReason === "user") throw new Error("Stopped.");
+              if (abortReason === "ttft") {
+                throw new GatewayError(
+                  "timeout",
+                  `${gatewayShortName(cand.gateway)} timed out after ${Math.round(ttftBudgetMs / 1000)}s waiting for first token.`,
+                  200,
+                  undefined,
+                  emittedTokens > 0 || emittedToolCalls > 0
+                );
+              }
+              if (abortReason === "stall") {
+                throw new GatewayError(
+                  "stall",
+                  `${gatewayShortName(cand.gateway)} stopped sending data for ${Math.round(IDLE_STALL_MS / 1000)}s.`,
+                  200,
+                  undefined,
+                  emittedTokens > 0 || emittedToolCalls > 0
+                );
+              }
+              if (done) {
+                buf += dec.decode();
+                const norm = buf.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+                for (const l of norm.split("\n")) processLine(l);
+                flushEventBuffer();
+                break;
+              }
+              buf += dec.decode(value, { stream: true });
+              const norm = buf.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+              const lines = norm.split("\n");
+              buf = lines.pop() || "";
+              for (const l of lines) processLine(l);
+            }
+
+            if (!sawSseData && nonSseLines.length) {
+              const joined = nonSseLines.join("\n").trim();
+              let handled = false;
+              if (joined.startsWith("{")) {
+                try {
+                  const obj = JSON.parse(joined) as StreamChunk;
+                  if (obj.error || (obj.detail && !obj.choices)) {
+                    const { code, message } = classifyStreamJsonError(obj, cand.gateway);
+                    throw new GatewayError(code, message, 200, undefined, false);
+                  }
+                  if (Array.isArray(obj.choices)) {
+                    processParsedChunk(obj);
+                    handled = true;
+                  }
+                } catch (e) {
+                  if (e instanceof GatewayError) throw e;
+                }
+              }
+              if (!handled) {
+                throw new GatewayError(
+                  "server",
+                  `${gatewayShortName(cand.gateway)} returned unexpected non-SSE payload: ${joined.slice(0, 140)}`,
+                  200,
+                  undefined,
+                  false
+                );
+              }
+            }
+
+            thinkSplitter.flush();
+            const activeThink = think as Extract<Block, { type: "think" }> | null;
+            if (activeThink && !activeThink.done) {
+              activeThink.done = true;
+              activeThink.seconds = Math.max(1, Math.round((Date.now() - thinkStart) / 1000));
+              push(cand.gateway, cand);
+            }
+
+            if (roundText.length === 0 && callMap.size === 0) {
+              const hadThinkOnly = emittedTokens > 0;
+              throw new GatewayError(
+                "empty_stream",
+                hadThinkOnly
+                  ? `${gatewayShortName(cand.gateway)} finished reasoning without producing an answer or tool call.`
+                  : `${gatewayShortName(cand.gateway)} returned an empty stream.`,
+                200,
+                undefined,
+                hadThinkOnly
+              );
+            }
+
+            break;
+          } catch (streamErr) {
+            if (ctx.signal.aborted || abortReason === "user") throw new Error("Stopped.");
+            if (streamErr instanceof GatewayError) throw streamErr;
+            if (abortReason === "ttft") {
+              throw new GatewayError(
+                "timeout",
+                `${gatewayShortName(cand.gateway)} timed out waiting for first token.`,
+                200,
+                undefined,
+                emittedTokens > 0 || emittedToolCalls > 0
+              );
+            }
+            if (abortReason === "stall") {
+              throw new GatewayError(
+                "stall",
+                `${gatewayShortName(cand.gateway)} stalled mid-stream.`,
+                200,
+                undefined,
+                emittedTokens > 0 || emittedToolCalls > 0
+              );
+            }
+            const msg = streamErr instanceof Error ? streamErr.message : String(streamErr);
+            throw new GatewayError("network", msg, 200, undefined, emittedTokens > 0 || emittedToolCalls > 0);
+          } finally {
+            if (ttftTimer !== undefined) clearTimeout(ttftTimer);
+            if (stallTimer !== undefined) clearTimeout(stallTimer);
+            ctx.signal.removeEventListener("abort", onUserAbort);
+            streamAc.signal.removeEventListener("abort", onStreamAbort);
+            try {
+              reader.releaseLock();
+            } catch {
+              /* already released */
+            }
+          }
+        }
+      } catch (candErr) {
+        if (ctx.signal.aborted) throw new Error("Stopped.");
+        const ge = candErr instanceof GatewayError
+          ? candErr
+          : new GatewayError(
+              "network",
+              candErr instanceof Error ? candErr.message : String(candErr),
+              undefined,
+              undefined,
+              emittedTokens > 0 || emittedToolCalls > 0
+            );
+        const elapsedMs = Math.max(1, Math.round(nowMs() - reqStarted));
+
+        if (ge.code === "cors_or_network") {
+          tripBreaker(cand.gateway, cand.model, 10 * 60_000, {
+            kind: "cors_or_network",
+            message: ge.message,
+            corsBlocked: true,
+          });
+        } else if (ge.retryAfterMs && shouldTripForRetryAfter(ge.retryAfterMs)) {
+          tripBreaker(cand.gateway, cand.model, ge.retryAfterMs, {
+            kind: toFailureKind(ge.code),
+            message: ge.message,
+          });
+        } else {
+          recordFailure(cand.gateway, cand.model, {
+            kind: toFailureKind(ge.code),
+            status: ge.status,
+            retryAfterMs: ge.retryAfterMs,
+            message: ge.message,
+            latencyMs: elapsedMs,
+          });
+        }
+
+        attempts.push({
+          gateway: cand.gateway,
+          model: cand.model,
+          ...(ge.status ? { status: ge.status } : {}),
+          code: ge.code,
+          message: ge.message,
+        });
+
+        // Never duplicate or replay once tokens or tool calls have already been emitted.
+        if (ge.emitted || emittedTokens > 0 || emittedToolCalls > 0) {
+          const activeThink = think as Extract<Block, { type: "think" }> | null;
+          if (activeThink && !activeThink.done) {
+            activeThink.done = true;
+            activeThink.seconds = Math.max(1, Math.round((Date.now() - thinkStart) / 1000));
+            push(cand.gateway, cand);
+          }
+          throw ge;
+        }
+
+        roundFailures.push({ gateway: cand.gateway, model: cand.model, message: ge.message });
+        lastError = ge;
+
+        // If this was the last queued candidate and an OVH/OR:free pool has another healthy model, rotate once.
+        if (
+          qi === queue.length - 1
+          && ((cand.gateway === "ovh" && cand.anonymous) || (cand.gateway === "openrouter" && activeProv.openrouterUseFree && !activeProv.map[model.id]))
+        ) {
+          const nextModel = resolveGatewayModel(
+            model.id,
+            cand.gateway,
+            activeProv,
+            model.openrouter,
+            activeProv.map[model.id],
+            { needsVision }
+          );
+          if (nextModel !== cand.model && !triedInRound.has(`${cand.gateway}::${nextModel}`)) {
+            const refreshed = candidatesFor(
+              model.id,
+              activeProv,
+              model.openrouter,
+              activeProv.map[model.id],
+              { needsVision }
+            ).find((c) => c.gateway === cand.gateway && c.available && c.model === nextModel);
+            if (refreshed) queue.push(refreshed);
+          }
+        }
+        continue;
+      }
+
+      // ── Candidate succeeded ──
+      const roundLatencyMs = Math.max(1, Math.round(nowMs() - reqStarted));
+      const roundTtftMs = firstTokenAt !== null ? Math.max(1, Math.round(firstTokenAt - reqStarted)) : roundLatencyMs;
+      recordSuccess(cand.gateway, cand.model, { ttftMs: roundTtftMs, latencyMs: roundLatencyMs });
+
+      usedGateway = cand.gateway;
+      usedModel = cand.model;
+      usedAnonymous = cand.anonymous;
+      contextWindow = cand.capabilities.context;
+      if (firstTtftMs === undefined) firstTtftMs = roundTtftMs;
+
+      if (roundUsageMeasured) {
+        usageMeasured = true;
+        tokens.in += roundInTokens;
+        tokens.out += roundOutTokens;
+        if (roundInTokens > 0) contextTokens = roundInTokens;
+        const appliedCost = (cand.anonymous || cand.capabilities.isFree)
+          ? 0
+          : (roundCost ?? ((roundInTokens * cand.capabilities.inPrice + roundOutTokens * cand.capabilities.outPrice) / 1_000_000));
+        cost += appliedCost;
+      }
+
+      completed = true;
+      push(usedGateway, cand);
+
+      const calls = [...callMap.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, v]) => ({ ...v, name: v.name.trim() }))
+        .filter((v) => v.name || v.args);
+
       if (!calls.length) {
         carrySteer = ctx.drainSteer?.() || [];
-        if (carrySteer.length) { completed = false; break; }
+        if (carrySteer.length) {
+          if (roundText) {
+            const partialAssistantMsg: ORMsg = { role: "assistant", content: roundText };
+            msgs.push(partialAssistantMsg);
+            textOnlyMsgs.push(partialAssistantMsg);
+          }
+          completed = false;
+          break;
+        }
         break;
       }
-      const assistantCallMsg: ORMsg = { role: "assistant", content: roundText || null, tool_calls: calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.args || "{}" } })) };
+
+      ensureFailoverNote();
+      emittedToolCalls += calls.length;
+
+      const assistantCallMsg: ORMsg = {
+        role: "assistant",
+        content: roundText || null,
+        tool_calls: calls.map((c) => ({
+          id: c.id,
+          type: "function",
+          function: { name: c.name, arguments: c.args || "{}" },
+        })),
+      };
       msgs.push(assistantCallMsg);
       textOnlyMsgs.push(assistantCallMsg);
+
       for (const c of calls) {
         let args: Record<string, unknown> = {};
         let parseErr: string | null = null;
         try {
           const parsed = JSON.parse(c.args || "{}");
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
-          else parseErr = "Tool arguments must be a JSON object.";
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            args = parsed as Record<string, unknown>;
+          } else {
+            parseErr = "Tool arguments must be a JSON object.";
+          }
         } catch (err) {
           parseErr = `Invalid JSON arguments: ${err instanceof Error ? err.message : String(err)}`;
         }
-        const tb: Extract<Block, { type: "tool" }> = { type: "tool", id: c.id, name: c.name, label: (LABELS[c.name] || (() => c.name))(args), status: parseErr ? "error" : "running" };
+
+        const label = parseErr
+          ? (c.name ? `Invalid ${c.name} arguments` : "Invalid tool call")
+          : ((LABELS[c.name] && LABELS[c.name](args)) || c.name || "Tool call");
+        const tb: Extract<Block, { type: "tool" }> = {
+          type: "tool",
+          id: c.id,
+          name: c.name,
+          label,
+          status: parseErr ? "error" : "running",
+        };
         blocks.push(tb);
-        push(usedGateway);
+        push(usedGateway, cand);
+
         let out = "";
         if (parseErr) {
           out = `Error: ${parseErr}`;
           tb.output = out;
         } else {
           try {
-            out = await execTool(c.name, args, ctx, blocks, tb, () => push(usedGateway));
+            out = await execTool(c.name, args, ctx, blocks, tb, () => push(usedGateway, cand));
             if (tb.status === "running") tb.status = "done";
-            if (c.name === "web_search") for (const l of out.matchAll(/^\d+\. (.+)\n\s+(https?:\S+)/gm)) if (sources.length < 8) sources.push({ title: l[1], url: l[2] });
+            if (c.name === "web_search") {
+              for (const l of out.matchAll(/^\d+\. (.+)\n\s+(https?:\S+)/gm)) {
+                if (sources.length < 8) sources.push({ title: l[1], url: l[2] });
+              }
+            }
           } catch (e) {
             tb.status = "error";
             out = "Error: " + (e instanceof Error ? e.message : String(e));
             tb.output = out;
           }
-          if (c.name === "generate_image" && tb.status === "done") {
-            const f = ctx.files[tb.files![0]];
-            blocks.push({ type: "image", path: f.path, url: f.url!, prompt: String(args.prompt || "") });
+          if (c.name === "generate_image" && tb.status === "done" && tb.files?.[0]) {
+            const f = ctx.files[tb.files[0]];
+            if (f?.url) blocks.push({ type: "image", path: f.path, url: f.url, prompt: String(args.prompt || "") });
           }
         }
-        push(usedGateway);
+        push(usedGateway, cand);
         const toolResultMsg: ORMsg = { role: "tool", tool_call_id: c.id, name: c.name, content: out || "(empty)" };
         msgs.push(toolResultMsg);
         textOnlyMsgs.push(toolResultMsg);
       }
-      // Tool results must be sent back to the model so it can finish its answer.
+
       needsAnotherRound = true;
       if (round === 13) hitRoundLimit = true;
       break;
@@ -801,14 +2294,33 @@ export async function runAgent(history: Msg[], ctx: Ctx): Promise<Result> {
       if (ctx.signal.aborted) break;
       throw lastError || new Error("No model gateway could complete the reply.");
     }
-    // The reply for this round finished: stop instead of requesting it again.
     break;
   }
+
   if (hitRoundLimit) {
     blocks.push({ type: "note", text: "Stopped after 14 tool rounds." });
     push(usedGateway);
   }
-  return { blocks, text, cost, tokens, sources: sources.length ? sources : undefined, gateway: usedGateway, failovers };
+
+  const totalLatencyMs = Math.max(1, Math.round(nowMs() - runStarted));
+  return {
+    blocks,
+    text,
+    cost,
+    tokens,
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(sources.length ? { sources } : {}),
+    ...(usedGateway ? { gateway: usedGateway } : {}),
+    ...(usedModel ? { upstreamModel: usedModel } : {}),
+    ...(failovers.length ? { failovers } : {}),
+    ...(attempts.length ? { attempts } : {}),
+    ...(usedAnonymous !== undefined ? { anonymous: usedAnonymous } : {}),
+    usageMeasured,
+    ...(firstTtftMs !== undefined ? { ttftMs: firstTtftMs } : {}),
+    latencyMs: totalLatencyMs,
+    mode: "live",
+  };
 }
 
 /* ───────── Built-in real-file + skill + memory generator (works without an API key) ───────── */
@@ -823,13 +2335,45 @@ const ROCKET_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400
 export async function runOffline(history: Msg[], ctx: Ctx): Promise<Result> {
   const prompt = history[history.length - 1]?.text || "";
   const p = prompt.toLowerCase();
-  const blocks: Block[] = []; let text = "";
-  const push = () => ctx.onUpdate([...blocks], text);
-  const think: Extract<Block, { type: "think" }> = { type: "think", text: "" }; blocks.push(think);
-  const say = async (s: string) => { for (let i = 0; i < s.length; i += 4) { if (ctx.signal.aborted) throw new Error("aborted"); think.text = s.slice(0, i + 4); push(); await sleep(10); } think.done = true; think.seconds = 1; push(); };
-  const tool = async (name: string, label: string, ms: number, fn?: (report: (detail: string) => void) => Promise<string> | string, detail?: string, filePaths?: string[], input?: Record<string, unknown>) => {
-    const b: Extract<Block, { type: "tool" }> = { type: "tool", id: uid(), name, label, status: "running", detail, input, files: filePaths }; blocks.push(b); push();
-    if (ms) await sleep(ms); if (ctx.signal.aborted) throw new Error("aborted");
+  const started = nowMs();
+  const blocks: Block[] = [];
+  let text = "";
+  const model = MODELS.find((m) => m.id === ctx.model) || MODELS[0];
+  const push = () => ctx.onUpdate([...blocks], text, {
+    cost: 0,
+    tokens: { in: 0, out: 0 },
+    contextWindow: model.window,
+    usageMeasured: false,
+    latencyMs: Math.max(1, Math.round(nowMs() - started)),
+    mode: "demo",
+  });
+  const think: Extract<Block, { type: "think" }> = { type: "think", text: "" };
+  blocks.push(think);
+  const say = async (s: string) => {
+    for (let i = 0; i < s.length; i += 4) {
+      if (ctx.signal.aborted) throw new Error("Stopped.");
+      think.text = s.slice(0, i + 4);
+      push();
+      await sleep(10, ctx.signal);
+    }
+    think.done = true;
+    think.seconds = 1;
+    push();
+  };
+  const tool = async (
+    name: string,
+    label: string,
+    ms: number,
+    fn?: (report: (detail: string) => void) => Promise<string> | string,
+    detail?: string,
+    filePaths?: string[],
+    input?: Record<string, unknown>
+  ) => {
+    const b: Extract<Block, { type: "tool" }> = { type: "tool", id: uid(), name, label, status: "running", detail, input, files: filePaths };
+    blocks.push(b);
+    push();
+    if (ms) await sleep(ms, ctx.signal);
+    if (ctx.signal.aborted) throw new Error("Stopped.");
     if (fn) b.output = await fn((d) => { b.detail = d; push(); });
     if (b.output && /Traceback|\[error\]|^Error:/i.test(b.output)) b.status = "error";
     else b.status = "done";
@@ -840,11 +2384,37 @@ export async function runOffline(history: Msg[], ctx: Ctx): Promise<Result> {
     if (!sk) return;
     await tool("load_capability", `Loaded skill · ${sk.name}`, 240, () => sk.instructions, sk.name, undefined, { name: sk.name });
   };
-  const write = (path: string, content: string) => { const f: AFile = { path, content, size: new Blob([content]).size, updated: Date.now() }; ctx.files[path] = f; ctx.onFile(f); return `Saved ${path} (${f.size} bytes)`; };
-  const stream = async (s: string) => { const tb: Extract<Block, { type: "text" }> = { type: "text", text: "" }; blocks.push(tb); const w = s.split(/(\s+)/); for (let i = 0; i < w.length; i++) { if (ctx.signal.aborted) throw new Error("aborted"); tb.text += w[i]; text = tb.text; if (i % 3 === 0) { push(); await sleep(12); } } push(); };
-  const mult = (EFFORTS.find((e) => e.id === ctx.effort) || EFFORTS[1]).mult;
-  const model = MODELS.find((m) => m.id === ctx.model) || MODELS[0];
-  const finish = (): Result => { const out = text.length / 4 + 400; const inn = 1200 + prompt.length / 4; return { blocks, text, cost: ((inn * model.inPrice + out * model.outPrice) / 1e6) * mult * 6, tokens: { in: Math.round(inn), out: Math.round(out) } }; };
+  const write = (path: string, content: string) => {
+    const f: AFile = { path, content, size: new Blob([content]).size, updated: Date.now() };
+    ctx.files[path] = f;
+    ctx.onFile(f);
+    return `Saved ${path} (${f.size} bytes)`;
+  };
+  const stream = async (s: string) => {
+    const tb: Extract<Block, { type: "text" }> = { type: "text", text: "" };
+    blocks.push(tb);
+    const w = s.split(/(\s+)/);
+    for (let i = 0; i < w.length; i++) {
+      if (ctx.signal.aborted) throw new Error("Stopped.");
+      tb.text += w[i];
+      text = tb.text;
+      if (i % 3 === 0) {
+        push();
+        await sleep(12, ctx.signal);
+      }
+    }
+    push();
+  };
+  const finish = (): Result => ({
+    blocks,
+    text,
+    cost: 0,
+    tokens: { in: 0, out: 0 },
+    contextWindow: model.window,
+    usageMeasured: false,
+    latencyMs: Math.max(1, Math.round(nowMs() - started)),
+    mode: "demo",
+  });
 
   /* ── Memory commands: write_memory / read_memory / search_memory / delete_memory / history ── */
   const rem = prompt.match(/remember (?:that )?(.{3,220})/i);
@@ -888,7 +2458,7 @@ export async function runOffline(history: Msg[], ctx: Ctx): Promise<Result> {
   if (/(what skills|available skills|list skills|use skill|which skills)/i.test(p)) {
     await say("Listing built-in capabilities and loading a sample skill.");
     await loadSkill("theme-studio");
-    await stream(`ϑbsidian uses **7 built-in skills** loaded on demand via \`load_capability\` and \`read_skill_file\`:\n\n${skillCatalogLine()}\n\nAsk for any deliverable (deck, Excel model, Word doc, website, Python analysis, SVG, or UI theme) — or add an OpenRouter key in **Settings → Model provider** so frontier models load and combine skills autonomously.`);
+    await stream(`ϑbsidian uses **7 built-in skills** loaded on demand via \`load_capability\` and \`read_skill_file\`:\n\n${skillCatalogLine()}\n\nAsk for any deliverable (deck, Excel model, Word doc, website, Python analysis, SVG, or UI theme) — or disable **Demo-only** mode / add a key in **Settings → Model provider** so live models load and combine skills autonomously.`);
     return finish();
   }
 
@@ -911,6 +2481,36 @@ export async function runOffline(history: Msg[], ctx: Ctx): Promise<Result> {
     await loadSkill("image-svg");
     await tool("write_file", "Wrote artwork.svg", 500, () => write("artwork.svg", ROCKET_SVG), "400×400", ["artwork.svg"]);
     await stream("I drew **artwork.svg** with animated thrusters and floating motion. Open it in the files panel to inspect the live SVG or download it."); return finish();
+  }
+
+  if (/(generate|draw|create|make|render).{0,30}\b(image|picture|photo|illustration|artwork|wallpaper|portrait|painting)\b/i.test(p)) {
+    await say("Trying image preview in Demo mode, with an offline SVG fallback if unavailable.");
+    const url = imageUrl(prompt, 1024, 1024, getProvider().imageModel || "flux");
+    let imgOk = false;
+    let imgErr = "";
+    await tool("generate_image", "Generated image preview.png", 100, async () => {
+      try {
+        await loadImageViaElement(url, ctx.signal, 20_000);
+        const f: AFile = { path: "preview.png", url, size: 0, updated: Date.now() };
+        ctx.files["preview.png"] = f;
+        ctx.onFile(f);
+        imgOk = true;
+        return "Saved preview.png (1024×1024).";
+      } catch (e) {
+        if (ctx.signal.aborted) throw e;
+        imgErr = e instanceof Error ? e.message : String(e);
+        return `Error: ${imgErr}`;
+      }
+    }, "1024×1024", ["preview.png"], { prompt });
+    if (imgOk) {
+      blocks.push({ type: "image", path: "preview.png", url, prompt });
+      await stream("Here is your generated image (**preview.png**).");
+      return finish();
+    }
+    blocks.push({ type: "note", text: `Demo/offline image fallback: live preview unavailable (${imgErr || "offline"}). Created an inline SVG artwork instead.` });
+    await tool("write_file", "Wrote artwork.svg", 250, () => write("artwork.svg", ROCKET_SVG), "400×400", ["artwork.svg"]);
+    await stream(`Live image preview could not be loaded right now (${imgErr || "offline demo mode"}), so I created a fallback **artwork.svg** in your workspace.`);
+    return finish();
   }
 
   if (/(pomodoro|timer)/.test(p)) { await say("Loading the frontend skill for a calm dark timer with Web Audio API chime."); await loadSkill("frontend"); await tool("write_file", "Wrote index.html", 500, () => write("index.html", POMODORO), undefined, ["index.html"]); await tool("run_javascript", "Ran JavaScript", 250, async () => (await runJavaScript("const ok = typeof AudioContext !== 'undefined'; return { ok, modes: [25,5,15] };")).output); await stream("Your **pomodoro timer** is live in the preview: focus / short break / long break, a progress ring and a soft chime when time's up."); return finish(); }
@@ -1023,15 +2623,33 @@ export async function runOffline(history: Msg[], ctx: Ctx): Promise<Result> {
   }
 
   if (/(search|latest|news|compare|what is|who is|how does|why|explain|summar|research|weather|price)/.test(p) || p.endsWith("?")) {
-  await say("Searching the web and gathering sources.");
-  let res: { title: string; url: string; snippet: string }[] = [];
-  await tool("web_search", `Searched the web · “${prompt.slice(0, 40)}”`, 100, async () => { try { res = await webSearch(prompt, ctx.signal); } catch { res = []; } return res.map((r) => `${r.title}\n${r.url}`).join("\n\n") || "No results (offline?)"; }, undefined, undefined, { query: prompt });
-  if (res.length) { await stream(`Here's what I found for *“${prompt.slice(0, 80)}”*:\n\n${res.slice(0, 5).map((r, i) => `${i + 1}. **[${r.title}](${r.url})** — ${r.snippet || "…"}`).join("\n")}\n\nAdd an API key (OpenRouter, Kilo Gateway, or OVHcloud) in **Settings → Model provider** so I can fetch every page and synthesize a complete cited answer.`); const r = finish(); r.sources = res.slice(0, 6).map((x) => ({ title: x.title, url: x.url })); return r; }
-  await stream(`I couldn't reach the web search proxy just now. Add an API key (OpenRouter, Kilo Gateway, or OVHcloud) in **Settings → Model provider** for full research with citations.`); return finish();
+    await say("Searching the web and gathering sources.");
+    let res: { title: string; url: string; snippet: string }[] = [];
+    let searchErr = "";
+    await tool("web_search", `Searched the web · “${prompt.slice(0, 40)}”`, 100, async () => {
+      try {
+        res = await webSearch(prompt, ctx.signal);
+      } catch (e) {
+        if (ctx.signal.aborted) throw e;
+        res = [];
+        searchErr = e instanceof Error ? e.message : String(e);
+      }
+      return res.map((r) => `${r.title}\n${r.url}`).join("\n\n") || (searchErr ? `Error: ${searchErr}` : "No matching web results found.");
+    }, undefined, undefined, { query: prompt });
+    if (res.length) {
+      await stream(`Here's what I found for *“${prompt.slice(0, 80)}”*:\n\n${res.slice(0, 5).map((r, i) => `${i + 1}. **[${r.title}](${r.url})** — ${r.snippet || "…"}`).join("\n")}\n\nTurn off **Demo-only** mode or add an API key in **Settings → Model provider** so I can fetch every page and synthesize a complete cited answer.`);
+      const r = finish();
+      r.sources = res.slice(0, 6).map((x) => ({ title: x.title, url: x.url }));
+      return r;
+    }
+    await stream(searchErr
+      ? `Web search failed right now (${searchErr}). Turn off **Demo-only** mode or add an API key in **Settings → Model provider** for full research.`
+      : `No web search results came back for *“${prompt.slice(0, 80)}”*.`);
+    return finish();
   }
 
   await say("Short request. Answering directly.");
   const memPreview = ctx.memory.main.trim() ? `\n\nFrom your memory notebook (\`MEMORY.md\`):\n${ctx.memory.main.trim().split("\n").slice(0, 3).join("\n")}` : "";
-  await stream(`Happy to help. Real **PowerPoint (.pptx)**, **Excel (.xlsx)**, **Word (.docx)**, **Python sandbox**, **JavaScript sandbox**, **skills**, **memory notebook**, **web search**, **SVG** and **theme** tools work right away — or add an OpenRouter key in **Settings → Model provider** for full frontier-model reasoning.\n\nTry:\n- *“What skills do you have?”*\n- *“Remember that our brand accent is #2563EB”*\n- *“Build a 10-slide pitch deck for my startup”*\n- *“Build a 2027 budget spreadsheet”*\n- *“Write a one-page project proposal as a Word document”*${memPreview}`);
+  await stream(`Happy to help. Real **PowerPoint (.pptx)**, **Excel (.xlsx)**, **Word (.docx)**, **Python sandbox**, **JavaScript sandbox**, **skills**, **memory notebook**, **web search**, **SVG** and **theme** tools work right away — or enable **APILLMFree** / add an OpenRouter key in **Settings → Model provider** for full frontier-model reasoning.\n\nTry:\n- *“What skills do you have?”*\n- *“Remember that our brand accent is #2563EB”*\n- *“Build a 10-slide pitch deck for my startup”*\n- *“Build a 2027 budget spreadsheet”*\n- *“Write a one-page project proposal as a Word document”*${memPreview}`);
   return finish();
 }

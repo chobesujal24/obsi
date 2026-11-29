@@ -5,10 +5,15 @@ import { ModelPicker } from "./ModelPicker";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?worker&url";
 
 /* ───────── context ring ───────── */
-export function CtxRing({ tokens, window: win, cost, measured, live }: { tokens: number; window: number; cost: number; measured: boolean; live?: boolean }) {
+export function CtxRing({ tokens, window: win, cost, measured, hasReply, live }: { tokens: number; window: number; cost: number; measured: boolean; hasReply?: boolean; live?: boolean }) {
   const [open, setOpen] = useState(false);
   const tipId = useId();
-  const p = Math.min(1, tokens / win); const c = 2 * Math.PI * 7; const compactAt = Math.round(win * 0.8);
+  const safeWin = Math.max(1, win || 1);
+  const p = Math.min(1, Math.max(0, tokens) / safeWin);
+  const c = 2 * Math.PI * 7;
+  const compactAt = Math.round(safeWin * 0.8);
+  const winLabel = safeWin >= 1e6 ? `${Number((safeWin / 1e6).toFixed(2))}M` : `${Math.round(safeWin / 1e3)}k`;
+  const notReported = !measured && hasReply !== false;
   return (
     <span
       className="ctx-ring svelte-1ldacjb"
@@ -19,8 +24,12 @@ export function CtxRing({ tokens, window: win, cost, measured, live }: { tokens:
     >
       <button
         type="button"
-        className={cx("ctx-btn", { warm: p > 0.6, hot: p > 0.85, live })}
-        aria-label={measured ? `Context ${Math.round(p * 100)}% full: ${tokens.toLocaleString()} of ${win.toLocaleString()} tokens. Chat cost ${money(cost)}.` : `Context size appears after the next reply. Chat cost ${money(cost)}.`}
+        className={cx("ctx-btn", { warm: measured && p > 0.6, hot: measured && p > 0.85, live })}
+        aria-label={measured
+          ? `Context ${Math.round(p * 100)}% full: ${tokens.toLocaleString()} of ${safeWin.toLocaleString()} tokens. Chat cost ${money(cost)}.`
+          : notReported
+            ? `Usage not reported by this provider (${winLabel}-token window). Chat cost ${money(cost)}.`
+            : `Context size appears after the next reply. Chat cost ${money(cost)}.`}
         aria-expanded={open}
         aria-describedby={open ? tipId : undefined}
         onClick={() => setOpen(!open)}
@@ -30,13 +39,18 @@ export function CtxRing({ tokens, window: win, cost, measured, live }: { tokens:
       </button>
       {open && (
         <div id={tipId} className="ctx-pop" role="tooltip">
-          <div className="ctx-row ctx-head"><span>Context</span> <b>{measured ? `${(p * 100).toFixed(p < 0.1 ? 1 : 0)}%` : "—"}</b></div>
+          <div className="ctx-row ctx-head"><span>Context</span> <b>{measured ? `${(p * 100).toFixed(p < 0.1 ? 1 : 0)}%` : notReported ? "Unreported" : "—"}</b></div>
           {measured ? (<>
             <div className="ctx-bar"><span style={{ width: `${Math.max(1, p * 100)}%` }} /></div>
             <div className="ctx-row"><span>Tokens in context</span><b>{tokens.toLocaleString()}</b></div>
             <div className="ctx-row"><span>Compacts at</span><b>{compactAt.toLocaleString()}</b></div>
-            <div className="ctx-row"><span>Window</span><b>{win >= 1e6 ? `${win / 1e6}M` : `${win / 1e3}k`}-token window</b></div>
-          </>) : <p className="ctx-note">Measured after the next reply.</p>}
+            <div className="ctx-row"><span>Window</span><b>{winLabel}-token window</b></div>
+          </>) : (
+            <>
+              <p className="ctx-note">{notReported ? "Usage not reported by this provider." : "Measured after the next reply."}</p>
+              <div className="ctx-row"><span>Window</span><b>{winLabel}-token window</b></div>
+            </>
+          )}
           <p className="ctx-note">Near the limit, older messages are trimmed to fit the model's context window.</p>
           <div className="ctx-sep" />
           <div className="ctx-row ctx-head"><span>Chat cost</span><b>{money(cost)}</b></div>
@@ -129,11 +143,11 @@ export async function readAttachments(list: File[], have: number): Promise<{ att
 export function Composer(p: {
   onSend: (t: string, atts: Attachment[]) => void; onGuide?: (t: string) => void; busy: boolean; onStop: () => void; initial?: string; autoFocus?: boolean; dropped?: File[] | null; onDroppedTaken?: () => void;
   model: string; setModel: (m: string) => void; effort: string; setEffort: (e: string) => void; plan: string; onConnectFolder: () => void;
-  ctx: { tokens: number; window: number; cost: number; measured: boolean };
+  ctx: { tokens: number; window: number; cost: number; measured: boolean; hasReply?: boolean };
 }) {
   const [text, setText] = useState(p.initial || ""); const [atts, setAtts] = useState<Attachment[]>([]); const [err, setErr] = useState<string | null>(null);
   const ta = useRef<HTMLTextAreaElement>(null); const fi = useRef<HTMLInputElement>(null);
-  useEffect(() => { const el = ta.current; if (el) { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 260) + "px"; } }, [text]);
+  useEffect(() => { const el = ta.current; if (el) { el.style.height = "auto"; const sh = el.scrollHeight; el.style.height = Math.min(sh, 260) + "px"; el.style.overflowY = sh > 260 ? "auto" : "hidden"; } }, [text]);
   useEffect(() => { if (p.initial) { setText(p.initial); setTimeout(() => ta.current?.focus(), 60); } }, [p.initial]);
   useEffect(() => { if (p.autoFocus) ta.current?.focus(); }, [p.autoFocus]);
   const add = async (files: File[]) => { const r = await readAttachments(files, atts.length); setAtts((a) => [...a, ...r.atts]); setErr(r.error); if (r.error) setTimeout(() => setErr(null), 4000); };

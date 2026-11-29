@@ -484,8 +484,12 @@ html:has(.svt-page) body::-webkit-scrollbar-thumb {
   block-size: 7px;
   border-radius: 50%;
   background: #4ade80;
-  box-shadow: 0 0 8px rgba(74, 222, 128, 0.58);
   flex: none;
+}
+.bsho-model-gem {
+  color: #34d399;
+  flex: none;
+  display: block;
 }
 .bsho-signal {
   color: rgba(216, 204, 255, 0.9);

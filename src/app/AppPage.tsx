@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../lib/router";
 import { MODELS, DEFAULT_MODEL, PLANS, FREE_UNVERIFIED, STARTER_ICONS, greeting, pickStarters } from "../lib/content";
 import type { ScannedFile } from "../lib/mounts";
-import { runAgent, runOffline, hasKey, type Msg, type AFile, type Attachment, type Block } from "../lib/ai";
+import { runAgent, runOffline, hasKey, type Msg, type AFile, type Attachment, type Block, type RunMeta } from "../lib/ai";
 import { emptyMemory, normaliseMemory, type MemoryNotebook } from "../lib/memory";
-import { usePersisted, takePendingPrompt, lsGet, lsSet, lsDel, ssGet, ssDel, ssSet, type User } from "../lib/store";
+import { usePersisted, takePendingPrompt, lsGet, lsSet, lsDel, ssGet, ssDel, ssSet, getProvider, PROVIDER_KEY, type User, type Provider } from "../lib/store";
 import { useChatStore } from "../lib/chatStore";
 import { ensurePermission, listHandles, pickFolder, saveHandle, scanFolder, supportsFolders, writeBack, type DirHandle } from "../lib/mounts";
-import { cachedModelInfo, selectedRoute } from "../lib/modelCatalog";
+import { getEffectiveModelInfo } from "../lib/modelCatalog";
+import { gatewayShortLabel, hasUsableRoute, rankedCandidatesFor, subscribeHealth } from "../lib/gateways";
 import { Icon, LogoMark, cx, cssVars, money } from "./ui";
 import { Sidebar } from "./Sidebar";
 import { Composer } from "./Composer";
@@ -63,6 +64,8 @@ export default function AppPage({ user }: { user: User }) {
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState<{ msg: string; undo?: () => void } | null>(null);
   const [welcomeKey, setWelcomeKey] = useState(0); const [atBottom, setAtBottom] = useState(true);
+  const [provider, setProviderState] = useState<Provider>(() => getProvider());
+  const [, setHealthTick] = useState(0);
   const abort = useRef<AbortController | null>(null); const scroller = useRef<HTMLDivElement>(null); const mounts = useRef(new Map<string, DirHandle>());
   const steerQueue = useRef<string[]>([]);
   const waiters = useRef(new Map<string, (ans: string) => void>());
@@ -96,12 +99,23 @@ export default function AppPage({ user }: { user: User }) {
     else if (!zoom && dlg.open) dlg.close();
   }, [zoom]);
 
+  useEffect(() => {
+    const syncProvider = () => setProviderState(getProvider());
+    window.addEventListener(PROVIDER_KEY, syncProvider);
+    window.addEventListener("storage", syncProvider);
+    const unsubHealth = subscribeHealth(() => setHealthTick((t) => t + 1));
+    return () => {
+      window.removeEventListener(PROVIDER_KEY, syncProvider);
+      window.removeEventListener("storage", syncProvider);
+      unsubHealth();
+    };
+  }, []);
   useEffect(() => { const mq = matchMedia("(max-width: 860px)"); const f = () => { setMobile(mq.matches); if (mq.matches) setCollapsed(true); }; mq.addEventListener("change", f); return () => mq.removeEventListener("change", f); }, []);
   useEffect(() => { if (usage.month !== monthKey()) setUsage(emptyUsage()); }, [usage.month, setUsage]);
   useEffect(() => {
     const selected = MODELS.find((m) => m.id === model);
     if (selected?.min_plan === "plus" && user.plan !== "plus" && user.plan !== "ultra" && !hasKey()) setModel(DEFAULT_MODEL);
-  }, [model, user.plan, setModel]);
+  }, [model, user.plan, provider, setModel]);
   useEffect(() => { const p = takePendingPrompt(); if (p) setPending(p); }, []);
   // Re-link folders that were connected before a reload (the browser asks for permission again).
   useEffect(() => {
@@ -142,7 +156,7 @@ export default function AppPage({ user }: { user: User }) {
     setLive({ chatId, msg: base });
     steerQueue.current = [];
     let lastBlocks: Block[] = [];
-    let lastMeta: { cost: number; tokens: { in: number; out: number }; gateway?: string } | undefined;
+    let lastMeta: RunMeta | undefined;
     const searchHistory = (query: string) => {
       const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
       const hits: string[] = [];
@@ -158,10 +172,11 @@ export default function AppPage({ user }: { user: User }) {
     };
     const ctx = {
       files, memory, model, effort, signal: ac.signal,
-      onUpdate: (blocks: Block[], text: string, meta?: { cost: number; tokens: { in: number; out: number }; gateway?: string }) => {
+      onUpdate: (blocks: Block[], text: string, meta?: RunMeta) => {
         lastBlocks = blocks;
         if (meta) lastMeta = meta;
-        setLive({ chatId, msg: { ...base, blocks, text } });
+        const m = meta ?? lastMeta;
+        setLive({ chatId, msg: { ...base, ...(m || {}), blocks, text } });
       },
       onAsk: (qid: string) => new Promise<string>((res) => { waiters.current.set(qid, res); ac.signal.addEventListener("abort", () => res("SKIP"), { once: true }); }),
       drainSteer: () => { const q = [...steerQueue.current]; steerQueue.current = []; return q; },
@@ -191,9 +206,32 @@ export default function AppPage({ user }: { user: User }) {
     };
     let final: Msg;
     try {
-      const r = await (hasKey() ? runAgent(history, ctx) : runOffline(history, ctx));
-      if (r.failovers && r.failovers.length) say(`Failover: reply routed via ${r.gateway ?? "a fallback gateway"}`);
-      final = { ...base, blocks: r.blocks, text: r.text, cost: r.cost, tokens: r.tokens, sources: r.sources, gateway: r.gateway, partial: false };
+      const currentProvider = getProvider();
+      const canRunLive = !currentProvider.demoOnly && hasUsableRoute(model, currentProvider);
+      const r = await (canRunLive ? runAgent(history, ctx) : runOffline(history, ctx));
+      if (r.failovers && r.failovers.length) {
+        const gwLabel = r.gateway ? gatewayShortLabel(r.gateway, currentProvider) : "a fallback gateway";
+        say(`Failover: reply routed via ${gwLabel}`);
+      }
+      final = {
+        ...base,
+        blocks: r.blocks,
+        text: r.text,
+        cost: r.cost,
+        tokens: r.tokens,
+        sources: r.sources,
+        gateway: r.gateway,
+        upstreamModel: r.upstreamModel,
+        failovers: r.failovers,
+        anonymous: r.anonymous,
+        usageMeasured: r.usageMeasured,
+        ttftMs: r.ttftMs,
+        latencyMs: r.latencyMs,
+        mode: r.mode,
+        contextTokens: r.contextTokens,
+        contextWindow: r.contextWindow,
+        partial: false,
+      };
       const imgs = r.blocks.filter((b) => b.type === "image").length;
       recordUsage(r.cost, r.tokens.in, r.tokens.out, imgs);
     } catch (e) {
@@ -202,6 +240,16 @@ export default function AppPage({ user }: { user: User }) {
       const partialTok = lastMeta?.tokens || { in: 0, out: 0 };
       const imgs = kept.filter((b) => b.type === "image").length;
       recordUsage(partialCost, partialTok.in, partialTok.out, imgs);
+      const recoveredSources: { title: string; url: string }[] = [];
+      for (const b of kept) {
+        if (b.type === "tool" && b.name === "web_search" && b.status === "done" && b.output) {
+          for (const l of b.output.matchAll(/^\d+\. (.+)\n\s+(https?:\S+)/gm)) {
+            if (recoveredSources.length < 8 && !recoveredSources.some((s) => s.url === l[2])) {
+              recoveredSources.push({ title: l[1], url: l[2] });
+            }
+          }
+        }
+      }
       final = {
         ...base,
         blocks: ac.signal.aborted ? kept : [...kept, { type: "error", text: e instanceof Error ? e.message : String(e) }],
@@ -209,6 +257,16 @@ export default function AppPage({ user }: { user: User }) {
         cost: partialCost || undefined,
         tokens: partialTok.in || partialTok.out ? partialTok : undefined,
         gateway: lastMeta?.gateway,
+        upstreamModel: lastMeta?.upstreamModel,
+        failovers: lastMeta?.failovers,
+        anonymous: lastMeta?.anonymous,
+        usageMeasured: lastMeta?.usageMeasured,
+        ttftMs: lastMeta?.ttftMs,
+        latencyMs: lastMeta?.latencyMs,
+        mode: lastMeta?.mode,
+        contextTokens: lastMeta?.contextTokens,
+        contextWindow: lastMeta?.contextWindow,
+        ...(recoveredSources.length ? { sources: recoveredSources } : {}),
         partial: false,
       };
     }
@@ -282,12 +340,24 @@ export default function AppPage({ user }: { user: User }) {
   const reorder = (from: string, to: string) => setChats((cs) => { const a = [...cs]; const i = a.findIndex((c) => c.id === from), j = a.findIndex((c) => c.id === to); if (i < 0 || j < 0) return cs; const [m] = a.splice(i, 1); a.splice(j, 0, m); return a; });
 
   const files = active?.files || {}; const fileCount = Object.keys(files).length;
-  const lastAi = active ? [...active.messages].reverse().find((m) => m.role === "assistant" && m.tokens) : undefined;
+  const lastAi = active
+    ? [...active.messages].reverse().find((m) => m.role === "assistant" && (m.tokens !== undefined || m.contextTokens !== undefined || m.usageMeasured !== undefined))
+    : undefined;
+  const hasAiReply = active ? active.messages.some((m) => m.role === "assistant") : false;
   const mdl = MODELS.find((m) => m.id === model) ?? MODELS[0];
-  // Show the live catalog window (cached) when it's available, so the picker
-  // and the thread context ring agree.
-  const liveInfo = cachedModelInfo(selectedRoute(mdl.id));
-  const ctx = { tokens: lastAi ? lastAi.tokens!.in + lastAi.tokens!.out : 0, window: liveInfo?.context || mdl.window, cost: active?.cost || 0, measured: !!lastAi };
+  const activeCandidate = rankedCandidatesFor(mdl.id, provider, mdl.openrouter, provider.map[mdl.id])[0];
+  const liveInfo = activeCandidate
+    ? getEffectiveModelInfo(activeCandidate.model, activeCandidate.gateway, { anonymous: activeCandidate.anonymous, provider })
+    : getEffectiveModelInfo(mdl.id, "openrouter", { provider });
+  const ctx = {
+    tokens: lastAi?.contextTokens ?? (lastAi?.tokens ? lastAi.tokens.in + lastAi.tokens.out : 0),
+    window: lastAi?.contextWindow ?? liveInfo?.context ?? mdl.window,
+    cost: active?.cost || 0,
+    measured: lastAi ? (lastAi.usageMeasured ?? Boolean(lastAi.tokens && (lastAi.tokens.in > 0 || lastAi.tokens.out > 0))) : false,
+    hasReply: hasAiReply,
+  };
+  const explicitKey = hasKey();
+  const liveRouting = !provider.demoOnly && hasUsableRoute(model, provider);
   const busyHere = !!busyId && busyId === activeId;
   const openFile = (p: string) => { setSel(p); setPanel(true); };
   const preview = (code: string, lang: string) => { if (!active) return; const path = lang === "svg" ? "preview.svg" : "preview.html"; patch(active.id, (c) => ({ ...c, files: { ...c.files, [path]: { path, content: code, size: code.length, updated: Date.now() } } })); openFile(path); };
@@ -344,7 +414,28 @@ export default function AppPage({ user }: { user: User }) {
                 {!user.verified && <div className="welcome-verify">Unverified accounts get {FREE_UNVERIFIED.max_chats} chat and {FREE_UNVERIFIED.max_messages} messages until you <button type="button" onClick={() => navigate("/verify")}>verify your email</button>.</div>}
                 <div className="welcome-composer">{composer(true)}</div>
                 <div className="starters">{starters.map((s) => <button key={s.text} type="button" className="starter" onClick={() => send(s.text, [])}><span className="starter-icon"><Icon n={STARTER_ICONS[s.cat] || "sparkles"} /></span> <span>{s.text}</span></button>)}</div>
-                {!hasKey() && <div className="welcome-version"><span className="clone-note">Demo mode: replies are scripted. <a href="#/account" style={{ textDecoration: "underline" }} onClick={(e) => { e.preventDefault(); ssSet("obsidian_section", "provider"); navigate("/account"); }}>Add an OpenRouter, Kilo Gateway, or OVHcloud key</a> for real models and tools.</span></div>}
+                {liveRouting && !explicitKey && (
+                  <div className="welcome-version">
+                    <span className="clone-note">
+                      Free Keyless Mode active · Add an OpenRouter or OVHcloud key in{" "}
+                      <a href="#/account" style={{ textDecoration: "underline" }} onClick={(e) => { e.preventDefault(); ssSet("obsidian_section", "provider"); navigate("/account"); }}>
+                        Settings → Model provider
+                      </a>{" "}
+                      for frontier models and higher limits
+                    </span>
+                  </div>
+                )}
+                {!liveRouting && (
+                  <div className="welcome-version">
+                    <span className="clone-note">
+                      Demo mode (offline scripted){provider.demoOnly ? " · Demo-only mode enabled in " : " · No active route — configure one in "}
+                      <a href="#/account" style={{ textDecoration: "underline" }} onClick={(e) => { e.preventDefault(); ssSet("obsidian_section", "provider"); navigate("/account"); }}>
+                        Settings → Model provider
+                      </a>
+                      .
+                    </span>
+                  </div>
+                )}
               </div>
             </section>
           ) : (<>
