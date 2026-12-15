@@ -171,7 +171,7 @@ export function Composer(p: {
         </div>
       )}
       {err && <div className="tray-error" role="alert">{err}</div>}
-      <textarea ref={ta} rows={1} maxLength={30000} aria-label="Message" placeholder={p.busy ? "Guide the reply while it works…" : "Message ϑbsidian…"} value={text} onChange={(e) => setText(e.target.value)}
+      <textarea ref={ta} rows={1} maxLength={30000} aria-label="Message" placeholder={p.busy ? "Guide the reply while it works…" : "Message ϑbsi…"} value={text} onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
@@ -182,14 +182,14 @@ export function Composer(p: {
       <div className="composer-bar">
         <button className="cbtn" type="button" title="Attach files — images, PDFs, docs, code (or paste / drop)" aria-label="Attach files" onClick={() => fi.current?.click()}><Icon n="paperclip" /></button>
         <input ref={fi} type="file" multiple hidden onChange={(e) => { if (e.target.files) add([...e.target.files]); e.target.value = ""; }} />
-        <button className="cbtn" type="button" title="Connect a folder from this computer — ϑbsidian reads and edits its files (Chromium browsers; the sandbox still runs in your browser)" aria-label="Connect folder" onClick={p.onConnectFolder}><Icon n="folderPlus" /></button>
+        <button className="cbtn" type="button" title="Connect a folder from this computer — ϑbsi reads and edits its files (Chromium browsers; the sandbox still runs in your browser)" aria-label="Connect folder" onClick={p.onConnectFolder}><Icon n="folderPlus" /></button>
         <span className="composer-spacer" />
         <CtxRing {...p.ctx} live={p.busy} />
         <ModelPicker model={p.model} setModel={p.setModel} effort={p.effort} setEffort={p.setEffort} plan={p.plan} />
         {p.busy ? (
           text.trim() && p.onGuide ? (
             <>
-              <button className="send guide" type="button" title="Send now: ϑbsidian takes it into account without stopping (Enter)" aria-label="Guide the reply" onClick={submit}><Icon n="arrowUp" /></button>
+              <button className="send guide" type="button" title="Send now: ϑbsi takes it into account without stopping (Enter)" aria-label="Guide the reply" onClick={submit}><Icon n="arrowUp" /></button>
               <button className="send stop mini" type="button" title="Stop generating" aria-label="Stop generating" onClick={p.onStop}><span className="stop-square" /></button>
             </>
           ) : (

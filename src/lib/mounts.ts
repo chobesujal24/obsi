@@ -17,7 +17,7 @@ export type FileHandle = {
   createWritable(): Promise<{ write(d: string | Uint8Array): Promise<void>; close(): Promise<void> }>;
 };
 
-const DB = "obsidian_mounts";
+const DB = "obsi_mounts";
 const STORE = "handles";
 export const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", ".venv", "venv", "__pycache__", ".cache", "target", ".idea", ".vscode", ".turbo"]);
 export const isSecret = (name: string) => /^\.env(\..*)?$/.test(name) || /\.(pem|key|p12|pfx)$/i.test(name) || /^(id_rsa|id_ed25519)$/.test(name);
@@ -55,7 +55,7 @@ export function supportsFolders() {
 export async function pickFolder(): Promise<DirHandle | null> {
   const picker = (window as unknown as { showDirectoryPicker?: (o: object) => Promise<DirHandle> }).showDirectoryPicker;
   if (!picker) return null;
-  try { return await picker({ id: "obsidian", mode: "readwrite" }); } catch { return null; }
+  try { return await picker({ id: "obsi", mode: "readwrite" }); } catch { return null; }
 }
 export async function ensurePermission(h: DirHandle): Promise<boolean> {
   try { if ((await h.queryPermission({ mode: "readwrite" })) === "granted") return true; return (await h.requestPermission({ mode: "readwrite" })) === "granted"; }

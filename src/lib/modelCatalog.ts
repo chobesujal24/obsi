@@ -61,8 +61,8 @@ export interface ProbeGatewayOptions {
   updateHealth?: boolean;
 }
 
-const CACHE_KEY = "obsidian_model_catalog_v2";
-const LEGACY_CACHE_KEY = "obsidian_model_catalog_v1";
+const CACHE_KEY = "obsi_model_catalog_v2";
+const LEGACY_CACHE_KEY = "obsi_model_catalog_v1";
 const TTL = 60 * 60 * 1000;
 type Cache = { at: number; models: Record<string, ModelInfo> };
 
@@ -141,7 +141,7 @@ export function getEffectiveGatewayEndpoint(id: GatewayId, provider: Provider = 
   return GATEWAYS[id]?.baseUrl || "";
 }
 
-/** Return the active upstream route for an Obsidian model id (respects overrides and OpenRouter :free tier). */
+/** Return the active upstream route for an Obsi model id (respects overrides and OpenRouter :free tier). */
 export function selectedRoute(id: string, gateway: GatewayId = "openrouter"): string {
   const model = MODELS.find((m) => m.id === id);
   const p = getProvider();
@@ -157,9 +157,9 @@ export function getEffectiveModelInfo(
   options?: { anonymous?: boolean; provider?: Provider }
 ): ModelInfo {
   const provider = options?.provider ?? getProvider();
-  const obsidianModel = MODELS.find((m) => m.id === idOrUpstream);
-  const upstreamId = obsidianModel
-    ? resolveGatewayModel(obsidianModel.id, gateway, provider, obsidianModel.openrouter || "", provider.map?.[obsidianModel.id], {
+  const obsiModel = MODELS.find((m) => m.id === idOrUpstream);
+  const upstreamId = obsiModel
+    ? resolveGatewayModel(obsiModel.id, gateway, provider, obsiModel.openrouter || "", provider.map?.[obsiModel.id], {
         respectCircuitBreaker: false,
       })
     : idOrUpstream;

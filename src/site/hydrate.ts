@@ -129,9 +129,9 @@ export function hydrate(root: HTMLElement, opts: { home: boolean; authed: boolea
 
   if ("scrollRestoration" in history) history.scrollRestoration = "manual";
   window.scrollTo(0, 0);
-  const pendingAnchor = sessionStorage.getItem("obsidian_anchor");
+  const pendingAnchor = sessionStorage.getItem("obsi_anchor");
   if (pendingAnchor && opts.home) {
-    sessionStorage.removeItem("obsidian_anchor");
+    sessionStorage.removeItem("obsi_anchor");
     later(() => scrollToHash(pendingAnchor), 220);
   }
 
@@ -449,7 +449,7 @@ export function hydrate(root: HTMLElement, opts: { home: boolean; authed: boolea
     if (href.startsWith("#/")) {
       const route = href.slice(1);
       if (route.startsWith("/#")) {
-        sessionStorage.setItem("obsidian_anchor", route.slice(1));
+        sessionStorage.setItem("obsi_anchor", route.slice(1));
         navigate("/");
         return;
       }
@@ -461,7 +461,7 @@ export function hydrate(root: HTMLElement, opts: { home: boolean; authed: boolea
       return;
     }
     if (href.startsWith("/#")) {
-      sessionStorage.setItem("obsidian_anchor", href.slice(1));
+      sessionStorage.setItem("obsi_anchor", href.slice(1));
       navigate("/");
       return;
     }

@@ -35,7 +35,7 @@ const NAV: [string, string, string][] = [["profile", "user", "Profile"], ["appea
 const go = (to: string) => (e: React.MouseEvent) => { e.preventDefault(); navigate(to); };
 
 export default function Account({ user }: { user: User }) {
-  const K = (k: string) => `obsidian_${user.email}_${k}`;
+  const K = (k: string) => `obsi_${user.email}_${k}`;
   const { chats, setChats } = useChatStore(K("chats"));
   const [rawMemory, setMemory] = usePersisted<MemoryNotebook | string[]>(K("memory"), emptyMemory());
   const memory = useMemo(() => normaliseMemory(rawMemory), [rawMemory]);
@@ -43,7 +43,7 @@ export default function Account({ user }: { user: User }) {
   const [resetUsed, setResetUsed] = usePersisted<boolean>(K("reset_used"), false);
   const [cur, setCur] = useState("profile"); const main = useRef<HTMLElement>(null);
   const jump = (id: string) => { setCur(id); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); };
-  useEffect(() => { const s = ssGet("obsidian_section"); if (s) { ssDel("obsidian_section"); setTimeout(() => { setCur(s); document.getElementById(s)?.scrollIntoView({ block: "start" }); }, 60); } }, []);
+  useEffect(() => { const s = ssGet("obsi_section"); if (s) { ssDel("obsi_section"); setTimeout(() => { setCur(s); document.getElementById(s)?.scrollIntoView({ block: "start" }); }, 60); } }, []);
   useEffect(() => {
     const root = main.current;
     const update = () => {
@@ -74,10 +74,10 @@ export default function Account({ user }: { user: User }) {
         <main className="st-main" ref={main}>
           <Profile user={user} />
           <Appearance />
-          <section className="st-section" id="memory"><h2>Memory</h2> <p className="st-lead">ϑbsidian keeps a notebook of things worth remembering about you — your name, projects, preferences — and uses it in every conversation. Ask it to remember or forget something anytime.</p> <div className="st-card st-memory"><Memory memory={memory} setMemory={(fn) => setMemory((prev) => fn(normaliseMemory(prev)))} /></div></section>
-          <section className="st-section" id="privacy"><h2>Privacy</h2> <p className="st-lead">Choose what ϑbsidian can see about you.</p>
+          <section className="st-section" id="memory"><h2>Memory</h2> <p className="st-lead">ϑbsi keeps a notebook of things worth remembering about you — your name, projects, preferences — and uses it in every conversation. Ask it to remember or forget something anytime.</p> <div className="st-card st-memory"><Memory memory={memory} setMemory={(fn) => setMemory((prev) => fn(normaliseMemory(prev)))} /></div></section>
+          <section className="st-section" id="privacy"><h2>Privacy</h2> <p className="st-lead">Choose what ϑbsi can see about you.</p>
             <div className="st-card">
-              <label className="toggle-row"><div className="toggle-text"><div className="toggle-title">Share your username</div> <div className="toggle-sub">So ϑbsidian can address you by name.</div></div> <input type="checkbox" className="switch" checked={user.share_username !== false} onChange={(e) => updateUser({ share_username: e.target.checked })} /></label>
+              <label className="toggle-row"><div className="toggle-text"><div className="toggle-title">Share your username</div> <div className="toggle-sub">So ϑbsi can address you by name.</div></div> <input type="checkbox" className="switch" checked={user.share_username !== false} onChange={(e) => updateUser({ share_username: e.target.checked })} /></label>
               <label className="toggle-row"><div className="toggle-text"><div className="toggle-title">Share your email</div> <div className="toggle-sub">Useful when drafting emails or documents with your contact details.</div></div> <input type="checkbox" className="switch" checked={!!user.share_email} onChange={(e) => updateUser({ share_email: e.target.checked })} /></label>
             </div>
           </section>
@@ -302,7 +302,7 @@ function ThemeEditor({ initial, isNew, onClose }: { initial: Theme; isNew: boole
             const sm = src.match(/color-scheme\s*:\s*(light|dark)/i);
             setT((prev) => ({ ...prev, scheme: sm ? (sm[1].toLowerCase() as "light" | "dark") : prev.scheme, vars }));
           }} />
-          <p className="te-hint">The full theme source — overrides layered on top of the default theme. You can also ask ϑbsidian in chat to design or edit a theme for you.</p>
+          <p className="te-hint">The full theme source — overrides layered on top of the default theme. You can also ask ϑbsi in chat to design or edit a theme for you.</p>
         </>}
       </div>
       <footer className="te-foot">
@@ -339,7 +339,7 @@ function Appearance() {
     );
   };
   return (
-    <section className="st-section" id="appearance"><h2>Appearance</h2> <p className="st-lead">Themes restyle all of ϑbsidian — colours, background, fonts and shape. Pick one, customise it, or ask ϑbsidian in chat to design one for you.</p>
+    <section className="st-section" id="appearance"><h2>Appearance</h2> <p className="st-lead">Themes restyle all of ϑbsi — colours, background, fonts and shape. Pick one, customise it, or ask ϑbsi in chat to design one for you.</p>
       <div className="st-card st-mode"><div><div className="st-label">Mode</div> <div className="st-hint">Follow your system, or pin light or dark on this device.</div></div>
         <div className="seg">{(["system", "light", "dark"] as Mode[]).map((m) => <button key={m} type="button" aria-pressed={mode === m} className={mode === m ? "active" : undefined} onClick={() => setMode(m)}><Icon n={m === "system" ? "monitor" : m === "light" ? "sun" : "moon"} /><span>{m[0].toUpperCase() + m.slice(1)}</span></button>)}</div></div>
       <div className="st-subhead">Built-in</div> <div className="st-themes">{card(null)}{BUILTIN_THEMES.map((bt) => (
@@ -1089,7 +1089,7 @@ function Provider() {
       <div className="st-card" style={{ marginTop: 12 }}>
         <div className="st-label">OpenRouter model mapping</div>
         <p className="st-hint">
-          Upstream OpenRouter model for each ϑbsidian model. Leave blank for the default shown.{p.openrouterUseFree ? " Custom overrides here take precedence over :free routing." : " Other gateways use their built-in capability-aware equivalents."}
+          Upstream OpenRouter model for each ϑbsi model. Leave blank for the default shown.{p.openrouterUseFree ? " Custom overrides here take precedence over :free routing." : " Other gateways use their built-in capability-aware equivalents."}
         </p>
         <div className="st-keyrow">
           {MODELS.map((m) => (
@@ -1116,13 +1116,13 @@ function Provider() {
 
 function Notifications() {
   const supported = typeof Notification !== "undefined"; const [perm, setPerm] = useState(supported ? Notification.permission : "denied");
-  const [on, setOn] = usePersisted<boolean>("obsidian_notify", false); const [note, setNote] = useState<string | null>(null); const live = on && perm === "granted";
+  const [on, setOn] = usePersisted<boolean>("obsi_notify", false); const [note, setNote] = useState<string | null>(null); const live = on && perm === "granted";
   const toggle = async () => { if (!supported) return; if (live) return setOn(false); const r = await Notification.requestPermission(); setPerm(r); if (r === "granted") setOn(true); };
   return (
-    <section className="st-section" id="notifications"><h2>Notifications</h2> <p className="st-lead">Get a notification on this device when ϑbsidian asks you something, needs your OK, or finishes a reply while you're away from your screens. Answer from here and the work carries on.</p>
+    <section className="st-section" id="notifications"><h2>Notifications</h2> <p className="st-lead">Get a notification on this device when ϑbsi asks you something, needs your OK, or finishes a reply while you're away from your screens. Answer from here and the work carries on.</p>
       <div className="st-card"><div className="toggle-row nt-row svelte-1bo6th4"><div className="toggle-text"><label htmlFor="st-notify-switch" className="toggle-title">Notifications on this device</label>
-        <div className="toggle-sub">{!supported ? "This browser can't receive notifications from websites." : perm === "denied" ? "Blocked in this browser's settings for this site: allow notifications there, then come back." : live ? "On. They only arrive when no ϑbsidian window has had your attention for a couple of minutes." : "Off."}</div>
-        {live && <div className="nt-actions"><button type="button" className="btn-sm" onClick={() => { new Notification("ϑbsidian", { body: "Notifications are working." }); setNote("Sent: it should appear in a moment."); }}><Icon n="bell" />Test</button> <button type="button" className="btn-sm" onClick={() => setOn(false)}>Turn off</button></div>}
+        <div className="toggle-sub">{!supported ? "This browser can't receive notifications from websites." : perm === "denied" ? "Blocked in this browser's settings for this site: allow notifications there, then come back." : live ? "On. They only arrive when no ϑbsi window has had your attention for a couple of minutes." : "Off."}</div>
+        {live && <div className="nt-actions"><button type="button" className="btn-sm" onClick={() => { new Notification("ϑbsi", { body: "Notifications are working." }); setNote("Sent: it should appear in a moment."); }}><Icon n="bell" />Test</button> <button type="button" className="btn-sm" onClick={() => setOn(false)}>Turn off</button></div>}
         {note && <div className="toggle-sub" role="status">{note}</div>}</div>
         <input id="st-notify-switch" type="checkbox" className="switch" checked={live} disabled={!supported} onChange={toggle} /></div></div>
     </section>
@@ -1135,7 +1135,7 @@ function Trash({ chats, setChats }: { chats: Chat[]; setChats: (f: (c: Chat[]) =
   if (!list.length) return <div className="st-empty">The Trash is empty.</div>;
   return (<>{list.map((c) => (
     <div className="st-trash-row" key={c.id}><span className="st-trash-icon"><Icon n="messageSquare" /></span> <div className="st-trash-meta"><span className="st-trash-title">{c.title}</span> <span className="st-muted">{ago(c.trashed!)} · {c.messages.length} messages</span></div>
-      <a className="btn-sm" href="#/app" onClick={(e) => { e.preventDefault(); ssSet("obsidian_open_chat", c.id); navigate("/app"); }}><Icon n="arrowLeft" />Open</a>
+      <a className="btn-sm" href="#/app" onClick={(e) => { e.preventDefault(); ssSet("obsi_open_chat", c.id); navigate("/app"); }}><Icon n="arrowLeft" />Open</a>
       <button type="button" className="btn-sm" onClick={() => { setChats((cs) => cs.map((x) => (x.id === c.id ? { ...x, trashed: undefined } : x))); }}><Icon n="undo2" />Restore</button>
       <button type="button" className="btn-sm danger" onClick={() => { if (confirm(`Permanently delete “${c.title}”? This cannot be undone.`)) { setChats((cs) => cs.filter((x) => x.id !== c.id)); forgetHandle(c.id); } }}><Icon n="trash2" />Delete</button></div>))}</>);
 }

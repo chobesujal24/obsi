@@ -1,7 +1,7 @@
 /* IndexedDB key-value store for the app's heavier state (chats, binary office
    files, uploaded images). Keeps localStorage small and quota-safe. */
 
-const DB = "obsidian_db";
+const DB = "obsi_db";
 const STORE = "kv";
 
 function open(): Promise<IDBDatabase> {

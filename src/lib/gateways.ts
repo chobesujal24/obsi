@@ -295,7 +295,7 @@ export const COAL_MODELS: Record<GatewayId, string> = {
   chromeai: "gemini-nano",
 };
 
-/** Equivalent upstream id on Kilo for the 7 ϑbsidian models. */
+/** Equivalent upstream id on Kilo for the 7 ϑbsi models. */
 export const KILO_EQUIVALENTS: Record<string, string> = {
   nightlight: "openai/gpt-5-nano",
   graphite: "google/gemini-2.5-pro",
@@ -584,7 +584,7 @@ export function chainFor(_modelId: string, p: GatewayKeys): GatewayId[] {
   return [...new Set([...configured, ...GATEWAY_ORDER])].filter((id): id is GatewayId => Boolean(GATEWAYS[id]));
 }
 
-/** Resolve the upstream model identifier for a given Obsidian model and gateway. */
+/** Resolve the upstream model identifier for a given Obsi model and gateway. */
 export function resolveGatewayModel(
   modelId: string,
   gateway: GatewayId,

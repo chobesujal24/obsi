@@ -4,7 +4,7 @@ import { logout, ssSet, useMode, type Mode, type User } from "../lib/store";
 import { Avatar, Icon, LogoMark, cx } from "./ui";
 import type { Chat } from "./AppPage";
 
-const go = (to: string, section?: string) => (e: React.MouseEvent) => { e.preventDefault(); if (section) ssSet("obsidian_section", section); navigate(to); };
+const go = (to: string, section?: string) => (e: React.MouseEvent) => { e.preventDefault(); if (section) ssSet("obsi_section", section); navigate(to); };
 
 export function Sidebar(p: {
   user: User; chats: Chat[]; current: string | null; collapsed: boolean; busyId: string | null; unread: Set<string>;
@@ -97,7 +97,7 @@ export function Sidebar(p: {
   return (
     <aside className={cx("sidebar", { collapsed: p.collapsed })} aria-hidden={p.collapsed || undefined} inert={p.collapsed || undefined}>
       <div className="sb-head">
-        <a className="sb-brand" href="#/app" title="New chat" onClick={(e) => { e.preventDefault(); p.onNew(); }}><LogoMark size={26} /><span className="sb-word">ϑbsidian</span></a>
+        <a className="sb-brand" href="#/app" title="New chat" onClick={(e) => { e.preventDefault(); p.onNew(); }}><LogoMark size={26} /><span className="sb-word">ϑbsi</span></a>
         <button type="button" className="ibtn" title="Close sidebar" aria-label="Close sidebar" onClick={p.onCollapse}><Icon n="panelLeft" /></button>
       </div>
       <button type="button" className="sb-new" onClick={p.onNew}><Icon n="messageSquarePlus" /><span>New chat</span><kbd>⌘⇧O</kbd></button>

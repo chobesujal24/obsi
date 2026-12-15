@@ -138,18 +138,18 @@ export const BUILTIN_THEMES: Theme[] = [
   { id: "midnight", name: "Midnight", builtin: true, scheme: "dark", vars: { "--bg": "#070912", "--bg-2": "#0d1020", "--bg-rgb": "7, 9, 18", "--panel": "rgba(14,17,34,.78)", "--panel-rgb": "14, 17, 34", "--panel-solid": "#0e1122", "--sidebar-bg": "rgba(7,9,18,.9)", "--appbar-bg": "rgba(7,9,18,.8)", "--input-bg": "rgba(14,17,34,.95)", "--code-bg": "#0b0e1c", "--text": "#e6e8f5", "--text-strong": "#ffffff", "--muted": "#8a90ad", "--accent": "#9aa6ff", "--accent-rgb": "154, 166, 255", "--accent-2": "#6b7bff", "--accent-2-rgb": "107, 123, 255", "--bubble-user": "#9aa6ff", "--bubble-user-text": "#070912", "--stroke-rgb": "255, 255, 255", "--bg-gradient": "radial-gradient(60% 40% at 80% 0%, rgba(107,123,255,.18), transparent)" } },
   { id: "coffee", name: "Coffee shop", builtin: true, scheme: "dark", vars: { "--bg": "#17110d", "--bg-2": "#1f1712", "--bg-rgb": "23, 17, 13", "--panel": "rgba(36,27,21,.8)", "--panel-rgb": "36, 27, 21", "--panel-solid": "#241b15", "--sidebar-bg": "rgba(23,17,13,.9)", "--appbar-bg": "rgba(23,17,13,.8)", "--input-bg": "rgba(36,27,21,.95)", "--code-bg": "#1c1410", "--text": "#efe3d6", "--text-strong": "#fff6ec", "--muted": "#a28f7d", "--accent": "#d9a06b", "--accent-rgb": "217, 160, 107", "--accent-2": "#b47a4a", "--accent-2-rgb": "180, 122, 74", "--bubble-user": "#d9a06b", "--bubble-user-text": "#17110d", "--stroke-rgb": "255, 255, 255", "--display": "'Lora', Georgia, serif", "--radius": "16px" }, fonts: ["https://fonts.googleapis.com/css2?family=Lora:wght@400;600;700&display=swap"] },
 ];
-export function getMode(): Mode { return (lsGet("obsidian_mode") as Mode) || "system"; }
+export function getMode(): Mode { return (lsGet("obsi_mode") as Mode) || "system"; }
 export function isDark() { const m = getMode(); return m === "dark" || (m === "system" && matchMedia("(prefers-color-scheme: dark)").matches); }
-export function setMode(m: Mode) { lsSet("obsidian_mode", m); applyTheme(); notify("mode"); }
-export function getCustomThemes(): Theme[] { return readLS<Theme[]>("obsidian_custom_themes", []); }
-export function getThemeId(): string { return lsGet("obsidian_theme") || "default"; }
-export function setThemeId(id: string) { lsSet("obsidian_theme", id); applyTheme(); notify("theme"); }
+export function setMode(m: Mode) { lsSet("obsi_mode", m); applyTheme(); notify("mode"); }
+export function getCustomThemes(): Theme[] { return readLS<Theme[]>("obsi_custom_themes", []); }
+export function getThemeId(): string { return lsGet("obsi_theme") || "default"; }
+export function setThemeId(id: string) { lsSet("obsi_theme", id); applyTheme(); notify("theme"); }
 export function saveCustomTheme(t: Theme) {
   const { theme } = sanitizeTheme(t);
-  writeLS("obsidian_custom_themes", [...getCustomThemes().filter((x) => x.id !== theme.id), theme]);
+  writeLS("obsi_custom_themes", [...getCustomThemes().filter((x) => x.id !== theme.id), theme]);
   setThemeId(theme.id);
 }
-export function deleteCustomTheme(id: string) { writeLS("obsidian_custom_themes", getCustomThemes().filter((x) => x.id !== id)); if (getThemeId() === id) setThemeId("default"); else notify("theme"); }
+export function deleteCustomTheme(id: string) { writeLS("obsi_custom_themes", getCustomThemes().filter((x) => x.id !== id)); if (getThemeId() === id) setThemeId("default"); else notify("theme"); }
 function readableOn(hex: string): string {
   const m = hex.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
   if (!m) return "";
@@ -164,7 +164,7 @@ export function applyTheme(preview?: Theme | null) {
   const t = raw ? sanitizeTheme(raw).theme : undefined;
   const dark = t && t.scheme !== "both" ? t.scheme === "dark" : isDark();
   document.documentElement.dataset.mode = dark ? "dark" : "light";
-  if (!styleEl) { styleEl = document.createElement("style"); styleEl.id = "obsidian-theme-overrides"; document.head.appendChild(styleEl); }
+  if (!styleEl) { styleEl = document.createElement("style"); styleEl.id = "obsi-theme-overrides"; document.head.appendChild(styleEl); }
   const vars = { ...(t?.vars || {}) };
   // Keep accent-filled buttons legible for custom themes that change --accent.
   if (vars["--accent"] && !vars["--on-primary"]) { const ink = readableOn(vars["--accent"]); if (ink) vars["--on-primary"] = ink; }
@@ -174,7 +174,7 @@ export function initTheme() { applyTheme(); matchMedia("(prefers-color-scheme: d
 export function useMode(): [Mode, (m: Mode) => void] { const [m, setM] = useState<Mode>(getMode()); useEffect(() => sub("mode", () => setM(getMode())), []); return [m, setMode]; }
 export function useThemes(): { themes: Theme[]; current: string } {
   const [, tick] = useState(0);
-  useEffect(() => { const a = sub("theme", () => tick((x) => x + 1)); const b = sub("obsidian_custom_themes", () => tick((x) => x + 1)); return () => { a(); b(); }; }, []);
+  useEffect(() => { const a = sub("theme", () => tick((x) => x + 1)); const b = sub("obsi_custom_themes", () => tick((x) => x + 1)); return () => { a(); b(); }; }, []);
   return { themes: getCustomThemes(), current: getThemeId() };
 }
 
@@ -227,15 +227,15 @@ function sha256Hex(input: string): string {
 
 /* ─────────── auth (accounts live in this browser) ─────────── */
 export interface User { email: string; username: string; avatar_url?: string; plan: "free" | "starter" | "plus" | "ultra"; verified: boolean; created: number; share_username?: boolean; share_email?: boolean }
-const USERS = "obsidian_users"; const SESSION = "obsidian_session";
+const USERS = "obsi_users"; const SESSION = "obsi_session";
 type Rec = { password: string; user: User };
 const readUsers = (): Record<string, Rec> => readLS(USERS, {});
 async function hash(s: string) {
   if (globalThis.crypto?.subtle) {
-    const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("obsidian:" + s));
+    const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("obsi:" + s));
     return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
   }
-  return sha256Hex("obsidian:" + s);
+  return sha256Hex("obsi:" + s);
 }
 export function currentUser(): User | null { const e = lsGet(SESSION); return e ? readUsers()[e]?.user ?? null : null; }
 export function useUser(): User | null { const [u, setU] = useState(currentUser()); useEffect(() => sub("user", () => setU(currentUser())), []); return u; }
@@ -281,8 +281,8 @@ export async function updateEmail(value: string): Promise<string | null> {
   const users = readUsers();
   if (!users[old]) return "Not signed in.";
   if (users[email]) return "That email is already in use.";
-  const previous = `obsidian_${old}_chats`;
-  const next = `obsidian_${email}_chats`;
+  const previous = `obsi_${old}_chats`;
+  const next = `obsi_${email}_chats`;
   const chats = await idbGet<unknown>(previous);
   try { if (chats) await idbPut(next, chats); }
   catch { return "Could not move your chat history. Email was not changed."; }
@@ -295,8 +295,8 @@ export async function updateEmail(value: string): Promise<string | null> {
   let oldKeys: string[] = [];
   try { oldKeys = Object.keys(localStorage); } catch { /* ignore */ }
   for (const key of oldKeys) {
-    if (key.startsWith(`obsidian_${old}_`)) {
-      const targetKey = key.replace(`obsidian_${old}_`, `obsidian_${email}_`);
+    if (key.startsWith(`obsi_${old}_`)) {
+      const targetKey = key.replace(`obsi_${old}_`, `obsi_${email}_`);
       const val = lsGet(key);
       if (val !== null) {
         if (!lsSet(targetKey, val)) {
@@ -318,7 +318,7 @@ export async function updateEmail(value: string): Promise<string | null> {
     return "Could not save updated email: browser storage is full.";
   }
   notify("user");
-  for (const key of oldKeys) if (key.startsWith(`obsidian_${old}_`)) lsDel(key);
+  for (const key of oldKeys) if (key.startsWith(`obsi_${old}_`)) lsDel(key);
   if (chats) await idbDelete(previous);
   return null;
 }
@@ -329,7 +329,7 @@ export function userExists(email: string) { return !!readUsers()[email.trim().to
 export interface Provider {
   /** OpenRouter key (legacy field keeps existing settings working). */
   key: string;
-  /** Per-ϑbsidian-model OpenRouter route overrides. */
+  /** Per-ϑbsi-model OpenRouter route overrides. */
   map: Record<string, string>;
   imageModel: string;
   /** Kilo Gateway key. */
@@ -355,7 +355,7 @@ export interface Provider {
   /** Saved named custom provider presets. */
   customPresets?: CustomProviderConfig[];
 }
-export const PROVIDER_KEY = "obsidian_provider";
+export const PROVIDER_KEY = "obsi_provider";
 export const PROVIDER_DEFAULTS: Provider = {
   key: "",
   map: {},
@@ -524,5 +524,5 @@ export function setProvider(patch: Partial<Provider>) {
 }
 
 /* ─────────── hand-off from the marketing site ─────────── */
-export function setPendingPrompt(p: string) { if (p) ssSet("obsidian:prompt", p); }
-export function takePendingPrompt(): string | null { const p = ssGet("obsidian:prompt"); ssDel("obsidian:prompt"); return p; }
+export function setPendingPrompt(p: string) { if (p) ssSet("obsi:prompt", p); }
+export function takePendingPrompt(): string | null { const p = ssGet("obsi:prompt"); ssDel("obsi:prompt"); return p; }

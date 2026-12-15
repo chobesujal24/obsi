@@ -3,7 +3,7 @@ import starters from "./starters.json";
 /* Data taken from the original app bundle: models, effort levels, plans, greetings, starter prompts. */
 export interface Plan { id: string; label: string; price_monthly: number; budget: number; tagline: string; images_per_month: number }
 export const PLANS: Plan[] = [
-  { id: "free", label: "Free", price_monthly: 0, budget: 5, tagline: "Try ϑbsidian, on us.", images_per_month: 10 },
+  { id: "free", label: "Free", price_monthly: 0, budget: 5, tagline: "Try ϑbsi, on us.", images_per_month: 10 },
   { id: "starter", label: "Starter", price_monthly: 4, budget: 20, tagline: "For regular use.", images_per_month: 50 },
   { id: "plus", label: "Plus", price_monthly: 12, budget: 70, tagline: "For daily, heavy work.", images_per_month: 200 },
   { id: "ultra", label: "Ultra", price_monthly: 30, budget: 200, tagline: "Maximum headroom.", images_per_month: 600 },
