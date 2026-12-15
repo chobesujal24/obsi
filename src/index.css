@@ -1,4 +1,4 @@
-/* The real ϑbsidian stylesheets, taken from the live site (see src/styles):
+/* The real ϑbsi stylesheets, taken from the live site (see src/styles):
    theme.css  = /themes/default.css (dark block re-keyed to [data-mode=dark] so the mode pin works)
    app.css    = global + chat + markdown + account styles
    site.css   = marketing site styles
@@ -353,7 +353,7 @@
   opacity: .85;
 }
 
-/* ϑbsidian shard logo */
+/* ϑbsi shard logo */
 .logo-mark { background: transparent !important; color: inherit; overflow: visible; }
 .logo-mark svg, .logo-mark > svg { width: 30px; height: 30px; display: block; }
 .sb-brand .logo-mark svg { width: 26px; height: 26px; }

@@ -97,7 +97,7 @@ export function Login() {
   };
   return (
     <AuthShell>
-      <Card title="Welcome back" sub="Sign in to continue to ϑbsidian." onSubmit={submit}>
+      <Card title="Welcome back" sub="Sign in to continue to ϑbsi." onSubmit={submit}>
         {err && <div className="bsci-msg" role="alert">{err}</div>}
         <Field id="identifier" type="text" label="Email or username" autoComplete="username" spellCheck={false} autoCapitalize="none" autoCorrect="off" enterKeyHint="next" value={id} onChange={setId} error={touched && !id.trim() ? "Enter your email or username." : null} />
         <Field id="password" type="password" label="Password" autoComplete="current-password" enterKeyHint="done" value={pw} onChange={setPw} error={touched && !pw ? "Enter your password." : null} />
@@ -118,7 +118,7 @@ export function Register() {
   };
   return (
     <AuthShell>
-      <Card title="Create your account" sub="Start building with ϑbsidian in seconds." onSubmit={submit}>
+      <Card title="Create your account" sub="Start building with ϑbsi in seconds." onSubmit={submit}>
         {err && <div className="bsci-msg" role="alert">{err}</div>}
         <Field id="email" type="email" label="Email" inputMode="email" autoComplete="email" spellCheck={false} autoCapitalize="none" autoCorrect="off" enterKeyHint="next" value={email} onChange={setEmail} error={emailErr} />
         <Field id="password" type="password" label="Password" autoComplete="new-password" minLength={8} enterKeyHint="done" value={pw} onChange={setPw} error={pwErr} />
@@ -179,7 +179,7 @@ export function Verify() {
   return (
     <AuthShell>
       <Card title={state === "ok" ? "Email verified" : "Verification failed"} sub={state === "ok" ? "Your account is ready and your monthly allowance is unlocked." : "This link is invalid or has expired. Sign in and request a new one."}>
-        <a className="bsc-btn bsc-btn--light bsci-submit" href="#/app" onClick={go("/app")}>Go to ϑbsidian</a>
+        <a className="bsc-btn bsc-btn--light bsci-submit" href="#/app" onClick={go("/app")}>Go to ϑbsi</a>
         <div className="bsci-links"><a href="#/login" onClick={go("/login")}>Back to sign in</a></div>
       </Card>
     </AuthShell>

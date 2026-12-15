@@ -6,8 +6,8 @@ import AppPage from "./app/AppPage";
 import Account from "./app/Account";
 
 const TITLES: Record<string, string> = {
-  "/login": "Sign in · ϑbsidian (Obsidian AI)", "/forgot": "Reset password · ϑbsidian", "/reset": "Reset password · ϑbsidian",
-  "/verify": "Verify email · ϑbsidian", "/app": "ϑbsidian", "/account": "Settings · ϑbsidian",
+  "/login": "Sign in · ϑbsi (Obsi AI)", "/forgot": "Reset password · ϑbsi", "/reset": "Reset password · ϑbsi",
+  "/verify": "Verify email · ϑbsi", "/app": "ϑbsi", "/account": "Settings · ϑbsi",
 };
 const PROTECTED = new Set(["/app", "/account"]);
 
@@ -17,7 +17,7 @@ export default function App() {
   const pageName = path === "/" ? "home" : path.slice(1);
   const isSite = pageName !== "register" && !!PAGES[pageName];
 
-  useEffect(() => { document.title = isSite || pageName === "register" ? PAGES[pageName].title : TITLES[path] || "ϑbsidian"; }, [path, isSite, pageName]);
+  useEffect(() => { document.title = isSite || pageName === "register" ? PAGES[pageName].title : TITLES[path] || "ϑbsi"; }, [path, isSite, pageName]);
   useEffect(() => {
     if (PROTECTED.has(path) && !user) navigate("/login");
     if ((path === "/login" || path === "/register") && user) navigate("/app");

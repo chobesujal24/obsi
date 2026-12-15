@@ -243,7 +243,7 @@ export function AiMessage({ m, live, files, onOpen, onZoom, onRegenerate, onPrev
     if (b.type === "think") out.push(<Think key={i} b={b} live={live} />);
     else if (b.type === "question") out.push(<QuestionCard key={b.id} b={b} onAnswer={onAnswer} />);
     else if (b.type === "note") out.push(<div key={i} className="blk note"><Icon n="refreshCw" /> <span>{b.text}</span></div>);
-    else if (b.type === "steer") out.push(<div key={i} className="blk steer" title="Sent while ϑbsidian was working"><span className="steer-tag"><Icon n="cornerDownRight" />You, mid-reply</span> <span className="steer-text">{b.text}</span></div>);
+    else if (b.type === "steer") out.push(<div key={i} className="blk steer" title="Sent while ϑbsi was working"><span className="steer-tag"><Icon n="cornerDownRight" />You, mid-reply</span> <span className="steer-text">{b.text}</span></div>);
     else if (b.type === "text") out.push(<Md key={i} text={b.text} streaming={live && i === m.blocks.length - 1} onPreview={onPreview} />);
     else if (b.type === "image") out.push(<ImageCard key={i} b={b} onOpen={onOpen} onZoom={onZoom} />);
     else if (b.type === "error") out.push(

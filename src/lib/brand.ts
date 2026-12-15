@@ -1,4 +1,4 @@
-/* ϑbsidian brand mark: cleaved negative-space obsidian crystal aperture (no outer box, theme-adaptive). */
+/* ϑbsi brand mark: cleaved negative-space obsi crystal aperture (no outer box, theme-adaptive). */
 export function logoMarkSvg(_suffix = "a", size = 32): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="${size}" height="${size}" fill="none" aria-hidden="true">
   <path d="M16 2.5 26 9.5v5.1l-4.4-1.3V11.2L16 7.4l-5.6 3.8v7.1L6 20.6V9.5L16 2.5Z" fill="currentColor" fill-opacity=".95"/>

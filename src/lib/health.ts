@@ -51,7 +51,7 @@ export interface GatewayHealthSummary {
   routes: RouteHealth[];
 }
 
-export const HEALTH_STORAGE_KEY = "obsidian_gateway_health_v1";
+export const HEALTH_STORAGE_KEY = "obsi_gateway_health_v1";
 
 /** Retry-After delays above 30s must trip the circuit immediately rather than sleeping inline. */
 export const RETRY_AFTER_TRIP_THRESHOLD_MS = 30_000;

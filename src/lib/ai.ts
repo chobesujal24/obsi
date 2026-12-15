@@ -162,7 +162,7 @@ const TOOLS = [
 function systemPrompt(ctx: Ctx) {
   const files = Object.keys(ctx.files);
   const topicList = ctx.memory.files.length ? ctx.memory.files.map((f) => f.name).join(", ") : "(none)";
-  return `You are ϑbsidian (pronounced "Obsidian"), an AI assistant that does the work instead of describing it. You have a sandbox, office file generators, a skill library, cross-chat memory notebook, and a workspace.
+  return `You are ϑbsi (pronounced "Obsi"), an AI assistant that does the work instead of describing it. You have a sandbox, office file generators, a skill library, cross-chat memory notebook, and a workspace.
 Available skills (call \`load_capability\` first when doing specialized work):
 ${skillCatalogLine()}
 
@@ -1691,7 +1691,7 @@ export async function runAgent(history: Msg[], ctx: Ctx): Promise<Result> {
                 "Content-Type": "application/json",
                 ...(key ? { Authorization: `Bearer ${key}` } : {}),
                 ...(cand.gateway === "openrouter" && typeof location !== "undefined"
-                  ? { "HTTP-Referer": location.origin, "X-Title": "Obsidian AI" }
+                  ? { "HTTP-Referer": location.origin, "X-Title": "Obsi AI" }
                   : {}),
               },
               body: JSON.stringify(body),
@@ -2458,7 +2458,7 @@ export async function runOffline(history: Msg[], ctx: Ctx): Promise<Result> {
   if (/(what skills|available skills|list skills|use skill|which skills)/i.test(p)) {
     await say("Listing built-in capabilities and loading a sample skill.");
     await loadSkill("theme-studio");
-    await stream(`ϑbsidian uses **7 built-in skills** loaded on demand via \`load_capability\` and \`read_skill_file\`:\n\n${skillCatalogLine()}\n\nAsk for any deliverable (deck, Excel model, Word doc, website, Python analysis, SVG, or UI theme) — or disable **Demo-only** mode / add a key in **Settings → Model provider** so live models load and combine skills autonomously.`);
+    await stream(`ϑbsi uses **7 built-in skills** loaded on demand via \`load_capability\` and \`read_skill_file\`:\n\n${skillCatalogLine()}\n\nAsk for any deliverable (deck, Excel model, Word doc, website, Python analysis, SVG, or UI theme) — or disable **Demo-only** mode / add a key in **Settings → Model provider** so live models load and combine skills autonomously.`);
     return finish();
   }
 
@@ -2520,7 +2520,7 @@ export async function runOffline(history: Msg[], ctx: Ctx): Promise<Result> {
   if (/(deck|slides|presentation|pitch|pptx)/.test(p)) {
     const t = /pitch|investor/.test(p) ? "Investor Pitch" : topicOf(prompt);
     const slides: SlideSpec[] = [
-      { title: t, subtitle: "Story-first executive deck · Built with ϑbsidian", dark: true, notes: "Open with a clear one-sentence thesis on the opportunity." },
+      { title: t, subtitle: "Story-first executive deck · Built with ϑbsi", dark: true, notes: "Open with a clear one-sentence thesis on the opportunity." },
       { title: "The problem is larger than existing tools assume", bullets: ["Teams lose 6+ hours weekly moving context across disconnected tools", "Copy-paste workflows break data integrity and slow delivery", "Decisions made in one thread get lost in the next"], notes: "Highlight the concrete cost of tool fragmentation." },
       { title: "Market opportunity growing 18% annually", stat: { value: "$4.2B", label: "Addressable workflow automation spend across target segments" }, notes: "Anchor on bottom-up market sizing." },
       { title: "One workspace from idea to finished files", bullets: ["Research, code execution, spreadsheets, and slide decks in one chat", "Live previews right beside the conversation", "Transparent per-reply cost and shared long-term memory"], notes: "Walk through a live file creation example." },
@@ -2581,7 +2581,7 @@ export async function runOffline(history: Msg[], ctx: Ctx): Promise<Result> {
     const t = topicOf(prompt);
     const docSpec: DocSpec = {
       title: t,
-      subtitle: "Prepared with ϑbsidian · " + new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }),
+      subtitle: "Prepared with ϑbsi · " + new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }),
       sections: [
         { heading: "Executive summary", paragraphs: [`This document outlines the scope, goals, and key milestones for ${t}. Every section is structured with native Word heading styles so you can edit or export directly.`] },
         { heading: "Objectives", bullets: ["Deliver a concrete outcome with measurable milestones", "Keep implementation transparent and easy to review", "Ship working deliverables on schedule"] },

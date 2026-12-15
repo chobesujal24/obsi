@@ -1,4 +1,4 @@
-/* Notebook-style cross-chat memory (MEMORY.md + topic markdown files), matching the original ϑbsidian model. */
+/* Notebook-style cross-chat memory (MEMORY.md + topic markdown files), matching the original ϑbsi model. */
 
 export interface MemoryFile {
   name: string;

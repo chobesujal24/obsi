@@ -103,14 +103,14 @@ Use \`run_python\` to inspect attached CSV/Excel/JSON data with real code — ne
   },
   {
     name: "theme-studio",
-    summary: "Restyle the entire ϑbsidian app using CSS design tokens and Google Fonts.",
+    summary: "Restyle the entire ϑbsi app using CSS design tokens and Google Fonts.",
     instructions: `# Theme Studio Skill (\`theme-studio\`)
 
 Use \`create_theme\` (or \`theme_edit\` to tweak an active custom theme) with a complete, legible token set layered over Minimalist.
 
 Read \`theme-studio/THEMES.md\` with \`read_skill_file\` if you need the full token reference.`,
     files: {
-      "THEMES.md": `# ϑbsidian Theme Tokens
+      "THEMES.md": `# ϑbsi Theme Tokens
 
 ## Essential tokens
 - \`--bg\`, \`--bg-2\`, \`--bg-rgb\` (\`r, g, b\` triplet)

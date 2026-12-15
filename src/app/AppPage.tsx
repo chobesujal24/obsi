@@ -25,7 +25,7 @@ export const budgetFor = (u: Pick<User, "plan" | "verified">) => (u.verified ? P
 export const resetDate = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth() + 1, 1); };
 
 export default function AppPage({ user }: { user: User }) {
-  const K = (k: string) => `obsidian_${user.email}_${k}`;
+  const K = (k: string) => `obsi_${user.email}_${k}`;
   const dbKey = K("chats");
   const { chats, setChats, loaded, error: storageError, clearError, current: chatsRef } = useChatStore(dbKey);
 
@@ -33,8 +33,8 @@ export default function AppPage({ user }: { user: User }) {
   const lastActiveKey = K("last_active");
   useEffect(() => {
     if (!loaded) return;
-    const id = ssGet("obsidian_open_chat");
-    if (id) ssDel("obsidian_open_chat");
+    const id = ssGet("obsi_open_chat");
+    if (id) ssDel("obsi_open_chat");
     const saved = id || lsGet(lastActiveKey);
     const match = saved && chatsRef.current.find((c) => c.id === saved);
     if (match) {
@@ -50,9 +50,9 @@ export default function AppPage({ user }: { user: User }) {
   const [rawMemory, setMemory] = usePersisted<MemoryNotebook | string[]>(K("memory"), emptyMemory());
   const memory = useMemo(() => normaliseMemory(rawMemory), [rawMemory]);
   const [usage, setUsage] = usePersisted<Usage>(K("usage"), emptyUsage());
-  const [model, setModel] = usePersisted<string>("obsidian:model", DEFAULT_MODEL);
-  const [effort, setEffort] = usePersisted<string>("obsidian:effort", "medium");
-  const [panelW, setPanelW] = usePersisted<number | null>("obsidian:panel-w", null);
+  const [model, setModel] = usePersisted<string>("obsi:model", DEFAULT_MODEL);
+  const [effort, setEffort] = usePersisted<string>("obsi:effort", "medium");
+  const [panelW, setPanelW] = usePersisted<number | null>("obsi:panel-w", null);
   const [mobile, setMobile] = useState(() => matchMedia("(max-width: 860px)").matches);
   const [collapsed, setCollapsed] = useState(mobile);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -129,7 +129,7 @@ export default function AppPage({ user }: { user: User }) {
     })();
     return () => { alive = false; };
   }, [say]);
-  useEffect(() => { document.title = active ? `${active.title} · ϑbsidian` : "ϑbsidian"; }, [active?.title]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { document.title = active ? `${active.title} · ϑbsi` : "ϑbsi"; }, [active?.title]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { const el = scroller.current; if (el && atBottom) el.scrollTop = el.scrollHeight; }, [active?.messages.length, live, activeId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const newChat = useCallback(() => { setActiveId(null); setPanel(false); setSel(null); setWelcomeKey((k) => k + 1); if (mobile) setCollapsed(true); }, [mobile]);
@@ -273,7 +273,7 @@ export default function AppPage({ user }: { user: User }) {
     setLive(null); setBusyId(null);
     patch(chatId, (c) => ({ ...c, messages: [...c.messages, final], updated: Date.now(), cost: c.cost + (final.cost || 0) }));
     if (activeRef.current !== chatId) setUnread((s) => new Set(s).add(chatId));
-    if (!ac.signal.aborted && document.hidden && lsGet("obsidian_notify") === "true" && "Notification" in window && Notification.permission === "granted") new Notification("Reply ready", { body: chat.title });
+    if (!ac.signal.aborted && document.hidden && lsGet("obsi_notify") === "true" && "Notification" in window && Notification.permission === "granted") new Notification("Reply ready", { body: chat.title });
   }, [chatsRef, model, effort, memory, patch, say, setMemory, setUsage]);
 
   const send = useCallback((text: string, atts: Attachment[]) => {
@@ -361,7 +361,7 @@ export default function AppPage({ user }: { user: User }) {
   const busyHere = !!busyId && busyId === activeId;
   const openFile = (p: string) => { setSel(p); setPanel(true); };
   const preview = (code: string, lang: string) => { if (!active) return; const path = lang === "svg" ? "preview.svg" : "preview.html"; patch(active.id, (c) => ({ ...c, files: { ...c.files, [path]: { path, content: code, size: code.length, updated: Date.now() } } })); openFile(path); };
-  const guide = useCallback((t: string) => { steerQueue.current.push(t); say("Sent to ϑbsidian for the next step"); }, [say]);
+  const guide = useCallback((t: string) => { steerQueue.current.push(t); say("Sent to ϑbsi for the next step"); }, [say]);
   const answerQuestion = useCallback((qid: string, ans: string) => { const fn = waiters.current.get(qid); if (fn) { waiters.current.delete(qid); fn(ans); } }, []);
   const composer = (welcome: boolean) => <Composer key={welcome ? "w" + welcomeKey : active?.id} onSend={send} onGuide={guide} busy={busyHere} onStop={() => abort.current?.abort()} initial={welcome ? pending : undefined} autoFocus={!mobile}
     dropped={dropped} onDroppedTaken={() => setDropped(null)} model={model} setModel={setModel} effort={effort} setEffort={setEffort} plan={user.plan} onConnectFolder={connectFolder} ctx={ctx} />;
@@ -418,7 +418,7 @@ export default function AppPage({ user }: { user: User }) {
                   <div className="welcome-version">
                     <span className="clone-note">
                       Free Keyless Mode active · Add an OpenRouter or OVHcloud key in{" "}
-                      <a href="#/account" style={{ textDecoration: "underline" }} onClick={(e) => { e.preventDefault(); ssSet("obsidian_section", "provider"); navigate("/account"); }}>
+                      <a href="#/account" style={{ textDecoration: "underline" }} onClick={(e) => { e.preventDefault(); ssSet("obsi_section", "provider"); navigate("/account"); }}>
                         Settings → Model provider
                       </a>{" "}
                       for frontier models and higher limits
@@ -429,7 +429,7 @@ export default function AppPage({ user }: { user: User }) {
                   <div className="welcome-version">
                     <span className="clone-note">
                       Demo mode (offline scripted){provider.demoOnly ? " · Demo-only mode enabled in " : " · No active route — configure one in "}
-                      <a href="#/account" style={{ textDecoration: "underline" }} onClick={(e) => { e.preventDefault(); ssSet("obsidian_section", "provider"); navigate("/account"); }}>
+                      <a href="#/account" style={{ textDecoration: "underline" }} onClick={(e) => { e.preventDefault(); ssSet("obsi_section", "provider"); navigate("/account"); }}>
                         Settings → Model provider
                       </a>
                       .
@@ -457,7 +457,7 @@ export default function AppPage({ user }: { user: User }) {
               {!readOnly && composer(false)}
               {!readOnly && !user.verified && left > 0
                 ? <div className="dock-hint verify-hint"><strong>{left} message{left === 1 ? "" : "s"} left</strong> until you verify your email · <button type="button" onClick={() => navigate("/verify")}>verify now</button></div>
-                : !readOnly ? <div className="dock-hint">ϑbsidian can make mistakes — check important info. <a href="#/terms">Terms</a> · <a href="#/privacy">Privacy</a></div> : null}
+                : !readOnly ? <div className="dock-hint">ϑbsi can make mistakes — check important info. <a href="#/terms">Terms</a> · <a href="#/privacy">Privacy</a></div> : null}
             </div>
           </>)}
         </main>

@@ -295,7 +295,7 @@ async function* iteratePromptStream(
 
 /**
  * Execute a streaming completion against Chrome Built-in AI (`LanguageModel`),
- * wrapping output into Obsidian `Block` items (`think` / `text`) with TTFT and stall watchdogs.
+ * wrapping output into Obsi `Block` items (`think` / `text`) with TTFT and stall watchdogs.
  */
 export async function streamChromeAi(opts: StreamChromeAiOptions): Promise<StreamChromeAiResult> {
   const {

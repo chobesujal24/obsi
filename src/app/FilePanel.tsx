@@ -42,7 +42,7 @@ export async function downloadFile(f: AFile) {
   if (revoke) setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
-export async function downloadZip(files: AFile[], name = "obsidian-files.zip") {
+export async function downloadZip(files: AFile[], name = "obsi-files.zip") {
   const { default: JSZip } = await import("jszip");
   const zip = new JSZip();
   for (const f of files) {
